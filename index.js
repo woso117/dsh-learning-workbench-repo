@@ -1596,26 +1596,49 @@ function debugLog(message) {
   }
 }
 
+/* 等待 webServer 服务就绪再激活；DSH 启动时插件可能先于 webServer 加载 */
+export const inject = ["webServer"];
+
 export function apply(ctx) {
-  const webServer = ctx.get("webServer");
-  debugLog(`apply() called; webServer=${Boolean(webServer)}`);
-  if (!webServer) {
-    debugLog("webServer 不可用，插件不激活");
-    return;
-  }
-  const route = createHandler(ctx);
-  try {
-    const dispose = webServer.register({
-      kind: "prefix",
-      path: ROUTE_PREFIX,
-      handler: (req, res) => nodeHandler(route, req, res),
-    });
-    debugLog(`route registered at ${ROUTE_PREFIX}`);
-    ctx.effect(() => dispose, "learning-workbench/routes");
-  } catch (error) {
-    debugLog(`route registration failed: ${error instanceof Error ? error.message : String(error)}`);
-    throw error;
-  }
+  const tryRegister = () => {
+    const webServer = ctx.get("webServer");
+    debugLog(`apply() called; webServer=${Boolean(webServer)}`);
+    if (!webServer) return false;
+    const route = createHandler(ctx);
+    try {
+      const dispose = webServer.register({
+        kind: "prefix",
+        path: ROUTE_PREFIX,
+        handler: (req, res) => nodeHandler(route, req, res),
+      });
+      debugLog(`route registered at ${ROUTE_PREFIX}`);
+      ctx.effect(() => dispose, "learning-workbench/routes");
+      return true;
+    } catch (error) {
+      debugLog(`route registration failed: ${error instanceof Error ? error.message : String(error)}`);
+      throw error;
+    }
+  };
+
+  if (tryRegister()) return;
+
+  /* 兜底：万一 inject 没有生效，最多重试 20 次（10 秒） */
+  let attempts = 0;
+  const timer = setInterval(() => {
+    attempts += 1;
+    let ok = false;
+    try {
+      ok = tryRegister();
+    } catch {
+      ok = true;
+    }
+    if (ok || attempts >= 20) {
+      clearInterval(timer);
+      if (!ok) debugLog("10 秒内 webServer 仍未就绪，插件未激活；请重载插件");
+    }
+  }, 500);
+  if (typeof timer.unref === "function") timer.unref();
+  ctx.effect(() => () => clearInterval(timer), "learning-workbench/retry");
 }
 
 /* ---------------- Node HTTP 适配层 ---------------- */
