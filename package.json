@@ -1,6 +1,6 @@
 {
   "name": "@local/learning-workbench",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "AI 学习工作台：管理课程资料，PDF 原样阅读，DOCX/PPTX/TXT/MD 自动转 Markdown，选中文字向 AI 助教提问。",
