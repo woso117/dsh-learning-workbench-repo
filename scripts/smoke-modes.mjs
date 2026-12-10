@@ -1,0 +1,218 @@
+/**
+ * 用临时数据目录 + 本地 http server 直接跑通宿主端新接口：
+ * - Markdown 保存（PUT documents/markdown）
+ * - 非 PDF 资料的高亮（无 rects 也应允许）
+ * - 回答模式 prompt 差异
+ * - “整本资料”与“当前页+前后页”的上下文差异
+ * 不接触 GUI 与真实学习数据。
+ */
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+
+// 临时 DSH_HOME 会让插件找不到随附 Python，这里显式指回真实安装
+const realPython = path.join(
+  os.homedir(), ".dsh", "dsh-runtimes", "dsh-primary-runtime", "dependencies", "python", "python.exe",
+);
+if (!process.env.DSH_LW_PYTHON && existsSync(realPython)) process.env.DSH_LW_PYTHON = realPython;
+
+const tmpHome = await mkdtemp(path.join(os.tmpdir(), "dsh-lwb-smoke-"));
+process.env.DSH_HOME = tmpHome;
+
+const { apply } = await import("../index.js");
+
+const calls = [];
+let rawHandler = null;
+let dispose = null;
+const ctx = {
+  get(name) {
+    if (name === "webServer") {
+      return {
+        register(options) {
+          rawHandler = options.handler;
+          return () => {};
+        },
+      };
+    }
+    if (name === "llm") {
+      return {
+        stream(options) {
+          calls.push(options);
+          return (async function* () {
+            yield { type: "text-delta", text: "这是测试回答。" };
+            yield { type: "finish", reason: { kind: "stop" } };
+          })();
+        },
+      };
+    }
+    if (name === "agentDefaultModel") {
+      return { currentSelection: () => ({ provider: "test-provider", model: "test-model" }) };
+    }
+    return null;
+  },
+  effect(fn) {
+    dispose = fn();
+  },
+};
+
+apply(ctx);
+if (!rawHandler) throw new Error("路由未注册");
+
+const server = http.createServer((req, res) => rawHandler(req, res));
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const base = "http://127.0.0.1:" + server.address().port;
+
+let failures = 0;
+function check(label, ok, detail) {
+  if (ok) console.log("  ✓", label);
+  else {
+    failures += 1;
+    console.log("  ✗", label, detail === undefined ? "" : "→ " + JSON.stringify(detail));
+  }
+}
+
+async function jsonFetch(url, options) {
+  const response = await fetch(base + url, options);
+  const text = await response.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  return { status: response.status, data };
+}
+
+async function ask({ courseId, documentId = null, page = null, question, mode = "mixed", scope = "page" }) {
+  calls.length = 0;
+  const response = await fetch(base + "/learning-workbench/chat", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ courseId, documentId, page, question, mode, scope }),
+  });
+  await response.text();
+  const call = calls[0] || null;
+  const prompt = call ? call.messages[0].content[0].text : "";
+  return { status: response.status, system: call ? call.system : "", prompt };
+}
+
+console.log("1) 建课程");
+const course = await jsonFetch("/learning-workbench/courses", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ name: "冒烟测试课程" }),
+});
+check("课程创建", course.status === 201, course.data);
+const courseId = course.data.course.id;
+
+console.log("2) 上传 Markdown 笔记并保存修改");
+const original = "# 第一章\n\n原始内容。\n";
+const upload = await jsonFetch("/learning-workbench/documents?courseId=" + encodeURIComponent(courseId), {
+  method: "POST",
+  headers: { "content-type": "text/markdown", "x-file-name": encodeURIComponent("手写笔记.md") },
+  body: Buffer.from(original, "utf8"),
+});
+check("上传成功且转为 Markdown", upload.status === 201 && upload.data.document.hasMarkdown, upload.data);
+const docId = upload.data.document.id;
+
+const before = await (await fetch(base + "/learning-workbench/documents/markdown?id=" + encodeURIComponent(docId))).text();
+check("读取原文", before.includes("原始内容"), before.slice(0, 60));
+
+const edited = original + "\n## 我的笔记\n\n补充一段新内容。\n";
+const put = await jsonFetch("/learning-workbench/documents/markdown", {
+  method: "PUT",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ id: docId, markdown: edited }),
+});
+check("保存修改", put.status === 200 && put.data.saved, put.data);
+
+const after = await (await fetch(base + "/learning-workbench/documents/markdown?id=" + encodeURIComponent(docId))).text();
+check("改后内容已生效", after.includes("补充一段新内容") && after.length > before.length);
+
+console.log("3) 非 PDF 高亮（无 rects）");
+const ann = await jsonFetch("/learning-workbench/annotations", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ documentId: docId, page: 1, type: "highlight", text: "原始内容", rects: [] }),
+});
+check("高亮保存成功", ann.status === 201, ann.data);
+const annId = ann.data.annotation && ann.data.annotation.id;
+
+const noteAnn = await jsonFetch("/learning-workbench/annotations", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ documentId: docId, page: 1, type: "note", text: "原始内容", comment: "这里是重点", rects: [] }),
+});
+check("带备注的笔记保存成功", noteAnn.status === 201, noteAnn.data);
+
+const list = await jsonFetch("/learning-workbench/annotations?documentId=" + encodeURIComponent(docId));
+check("批注列表返回 2 条", list.status === 200 && list.data.annotations.length === 2, list.data);
+
+const removed = await jsonFetch("/learning-workbench/annotations?id=" + encodeURIComponent(annId), { method: "DELETE" });
+check("删除批注", removed.status === 200 && removed.data.deleted, removed.data);
+
+console.log("4) 三种回答模式的系统提示词");
+const strict = await ask({ courseId, question: "什么是机会成本？", mode: "strict" });
+check("strict 提示词禁止补充", strict.system.includes("只依据提供的【课程资料】"), strict.system.slice(0, 80));
+const free = await ask({ courseId, question: "什么是机会成本？", mode: "free" });
+check("free 提示词允许自由讲解", free.system.includes("自由讲解"), free.system.slice(0, 80));
+const mixed = await ask({ courseId, question: "什么是机会成本？", mode: "mixed" });
+check("mixed 提示词允许专业补充", mixed.system.includes("【专业补充】"), mixed.system.slice(0, 80));
+check("无资料也能正常问答", strict.status === 200, strict.status);
+check("无资料时提示可自由发挥", mixed.prompt.includes("没有检索到可用的课程资料"), mixed.prompt.slice(-160));
+
+console.log("5) PDF 整本 / 当前位置上下文");
+const pdfPath = "C:/Users/张静怡/OneDrive/Desktop/个人学习工作台/_testdata/微观经济学-测试教材.pdf";
+let pdfDocId = null;
+if (existsSync(pdfPath)) {
+  const pdfBytes = await readFile(pdfPath);
+  const pdfUpload = await jsonFetch("/learning-workbench/documents?courseId=" + encodeURIComponent(courseId), {
+    method: "POST",
+    headers: { "content-type": "application/pdf", "x-file-name": encodeURIComponent("测试教材.pdf") },
+    body: pdfBytes,
+  });
+  check("PDF 上传成功", pdfUpload.status === 201, pdfUpload.data);
+  pdfDocId = pdfUpload.data.document && pdfUpload.data.document.id;
+
+  const pages = [
+    { page: 1, text: "第一章 稀缺性与机会成本。选择意味着放弃。" },
+    { page: 2, text: "第二章 供给与需求。价格由市场均衡决定。" },
+    { page: 3, text: "第三章 弹性。需求价格弹性衡量数量对价格的反应。" },
+    { page: 4, text: "第四章 消费者剩余。意愿支付与实际支付之差。" },
+  ];
+  const texts = await jsonFetch("/learning-workbench/documents/text", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: pdfDocId, pageCount: 4, pages }),
+  });
+  check("写入页文本索引", texts.status === 200 && texts.data.textPages === 4, texts.data);
+
+  const pageScope = await ask({
+    courseId, documentId: pdfDocId, page: 2, question: "这一页在讲什么？", mode: "mixed", scope: "page",
+  });
+  check("当前页模式带上了下一页", pageScope.prompt.includes("第三章"), pageScope.prompt.slice(0, 120));
+  check("当前页模式没有整本", !pageScope.prompt.includes("整本内容"));
+  check("当前页模式带上了上一页", pageScope.prompt.includes("第一章"));
+
+  const docScope = await ask({
+    courseId, documentId: pdfDocId, page: 2, question: "把整本书的知识点串联起来", mode: "mixed", scope: "document",
+  });
+  check("整本模式标注了整本内容", docScope.prompt.includes("整本内容"), docScope.prompt.slice(0, 120));
+  check("整本模式包含最后一页", docScope.prompt.includes("第四章"), docScope.prompt.slice(-200));
+  check("整本模式包含页范围说明", /共 4 页/.test(docScope.prompt));
+} else {
+  console.log("  - 跳过：测试 PDF 不存在");
+}
+
+console.log("6) 清理");
+const cleanup = await jsonFetch("/learning-workbench/courses?id=" + encodeURIComponent(courseId), { method: "DELETE" });
+check("删除测试课程", cleanup.status === 200, cleanup.data);
+
+await new Promise((resolve) => server.close(resolve));
+if (dispose) dispose();
+await rm(tmpHome, { recursive: true, force: true });
+
+console.log(failures === 0 ? "\n全部通过" : `\n${failures} 项失败`);
+process.exit(failures === 0 ? 0 : 1);
