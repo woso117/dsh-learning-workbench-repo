@@ -67,13 +67,9 @@ function sumPages(items) {
 
 /* ---------------- 轻量 Markdown 渲染 ---------------- */
 
-function escapeRegExp(value) {
-  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/* 把 Markdown 行内标记（**、`、链接）去掉，并记录每个字符在原文里的位置 */
+/* 把 Markdown 行内标记（**、*、`、链接）去掉，并记录每个字符在原文里的位置 */
 function plainProjection(text) {
-  const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+  const pattern = /(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
   let plain = "";
   const map = [];
   let last = 0;
@@ -88,6 +84,7 @@ function plainProjection(text) {
     if (match.index > last) push(text.slice(last, match.index), last);
     const token = match[0];
     if (token.startsWith("**")) push(token.slice(2, -2), match.index + 2);
+    else if (token.startsWith("*")) push(token.slice(1, -1), match.index + 1);
     else if (token.startsWith("`")) push(token.slice(1, -1), match.index + 1);
     else {
       const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
@@ -100,91 +97,187 @@ function plainProjection(text) {
   return { plain, map };
 }
 
-/* 在纯文本里给批注找位置：忽略空白差异，只取第一次出现的片段 */
-function findMarkRanges(text, marks) {
-  const ranges = [];
-  if (!marks || marks.length === 0) return ranges;
-  const { plain, map } = plainProjection(text);
-  for (const mark of marks) {
-    const snippet = String(mark.text || "").trim();
-    if (snippet.length < 2) continue;
-    const pattern = new RegExp(escapeRegExp(snippet).replace(/\s+/g, "\\s+"));
-    const found = pattern.exec(plain);
-    if (!found) continue;
-    const start = map[found.index];
-    const end = map[found.index + found[0].length - 1] + 1;
-    if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
-    if (ranges.some((range) => start < range.end && end > range.start)) continue;
-    ranges.push({ start, end, mark });
+/* 跨段落的批注：DOM 选中文字会把多个段落用空格连起来，而 markdown 原文里
+   段落之间是空行、列表项还带 * / - 前缀。这里把各段落的「纯文字」拼起来找，
+   再把命中的区间拆回每个段落，长选区和 Word 文档也能稳定显示高亮/下划线。 */
+function buildMarkRanges(blocks, marks) {
+  const rangesByBlock = blocks.map(() => []);
+  if (!marks || marks.length === 0) return rangesByBlock;
+
+  const annotated = [];
+  blocks.forEach((block, index) => {
+    if (block && typeof block.text === "string" && block.text) {
+      annotated.push({ index, projection: plainProjection(block.text) });
+    }
+  });
+  if (annotated.length === 0) return rangesByBlock;
+
+  let joined = "";
+  const inverse = [];
+  let lastSpace = true;
+  for (const item of annotated) {
+    if (!lastSpace) {
+      joined += " ";
+      inverse.push(null);
+      lastSpace = true;
+    }
+    for (let offset = 0; offset < item.projection.plain.length; offset += 1) {
+      const character = item.projection.plain[offset];
+      if (/\s/.test(character)) {
+        if (!lastSpace) {
+          joined += " ";
+          inverse.push({ block: item.index, offset });
+          lastSpace = true;
+        }
+      } else {
+        joined += character;
+        inverse.push({ block: item.index, offset });
+        lastSpace = false;
+      }
+    }
   }
-  return ranges.sort((a, b) => a.start - b.start);
+
+  for (const mark of marks) {
+    const snippet = String(mark.text || "").replace(/\s+/g, " ").trim();
+    if (snippet.length < 2) continue;
+    const found = joined.indexOf(snippet);
+    if (found < 0) continue;
+    const end = found + snippet.length;
+
+    const groups = [];
+    let group = null;
+    for (let cursor = found; cursor < end; cursor += 1) {
+      const entry = inverse[cursor];
+      if (!entry) continue;
+      if (!group || group.block !== entry.block) {
+        if (group) groups.push(group);
+        group = { block: entry.block, start: entry.offset, end: entry.offset + 1 };
+      } else {
+        group.end = entry.offset + 1;
+      }
+    }
+    if (group) groups.push(group);
+
+    groups.forEach((part, partIndex) => {
+      const annotatedBlock = annotated.find((item) => item.index === part.block);
+      if (!annotatedBlock) return;
+      const map = annotatedBlock.projection.map;
+      const start = map[part.start];
+      const final = map[part.end - 1];
+      const rawEnd = Number.isFinite(final) ? final + 1 : final;
+      if (!Number.isFinite(start) || !Number.isFinite(rawEnd)) return;
+      const list = rangesByBlock[part.block];
+      list.push({
+        start,
+        end: rawEnd,
+        mark,
+        showPin: partIndex === groups.length - 1,
+      });
+    });
+  }
+
+  for (const list of rangesByBlock) list.sort((left, right) => left.start - right.start);
+  return rangesByBlock;
 }
 
-function inlineTokens(text, prefix) {
+/* 把批注套在一段纯文字上；同一段文字可以同时有高亮和下划线（嵌套显示）。 */
+function renderPlainSegment(text, absoluteStart, prefix, ranges, onMarkClick) {
+  if (!text) return [];
+  const absoluteEnd = absoluteStart + text.length;
+  const overlapping = (ranges || [])
+    .filter((range) => range.start < absoluteEnd && range.end > absoluteStart);
+  if (overlapping.length === 0) return [text];
+
+  const boundaries = new Set([absoluteStart, absoluteEnd]);
+  for (const range of overlapping) {
+    boundaries.add(Math.max(absoluteStart, range.start));
+    boundaries.add(Math.min(absoluteEnd, range.end));
+  }
+  const points = [...boundaries].sort((left, right) => left - right);
   const nodes = [];
-  const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const from = points[index];
+    const to = points[index + 1];
+    if (to <= from) continue;
+    const body = text.slice(from - absoluteStart, to - absoluteStart);
+    const active = overlapping
+      .filter((range) => range.start <= from && range.end >= to)
+      .sort((left, right) => left.start - right.start || left.end - right.end);
+    if (active.length === 0) {
+      nodes.push(body);
+      continue;
+    }
+    let node = body;
+    for (const range of active) {
+      const mark = range.mark;
+      const key = prefix + "-m" + index + "-" + (mark.id || "x");
+      if (mark.type === "underline") {
+        node = h("u", { key, className: "lwb-md-ul" }, node);
+      } else if (mark.type === "note") {
+        node = h("span", { key, className: "lwb-md-note", title: mark.comment || "" }, node);
+      } else if (mark.type === "sticky") {
+        const pin = range.showPin && to >= Math.min(range.end, absoluteEnd)
+          ? h("button", {
+              className: "lwb-md-pin",
+              title: mark.comment || "查看便签",
+              onClick: (event) => {
+                event.preventDefault();
+                if (onMarkClick) onMarkClick(mark);
+              },
+            }, h(IconNote, { size: 11 }))
+          : null;
+        node = h("span", { key, className: "lwb-md-note" }, node, pin);
+      } else {
+        node = h("mark", { key, className: "lwb-md-hl" }, node);
+      }
+    }
+    nodes.push(node);
+  }
+  return nodes;
+}
+
+function renderInlineWithOffset(text, prefix, ranges, onMarkClick, offset) {
+  const nodes = [];
+  const pattern = /(\*\*[^*]+\*\*|\*[^*\n]+\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
   let lastIndex = 0;
   let match;
   let index = 0;
   while ((match = pattern.exec(text)) !== null) {
-    if (match.index > lastIndex) nodes.push(text.slice(lastIndex, match.index));
+    if (match.index > lastIndex) {
+      nodes.push(...renderPlainSegment(text.slice(lastIndex, match.index), offset + lastIndex, prefix + "-t" + index, ranges, onMarkClick));
+    }
     const token = match[0];
     const key = prefix + "-i" + index;
-    index += 1;
     if (token.startsWith("**")) {
-      nodes.push(h("strong", { key }, token.slice(2, -2)));
+      nodes.push(h("strong", { key }, renderInlineWithOffset(token.slice(2, -2), prefix + "-b" + index, ranges, onMarkClick, offset + match.index + 2)));
+    } else if (token.startsWith("*")) {
+      nodes.push(h("em", { key }, renderInlineWithOffset(token.slice(1, -1), prefix + "-e" + index, ranges, onMarkClick, offset + match.index + 1)));
     } else if (token.startsWith("`")) {
       nodes.push(h("code", { key }, token.slice(1, -1)));
     } else {
       const linkMatch = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
       if (linkMatch) {
-        nodes.push(h("a", { key, href: linkMatch[2], target: "_blank", rel: "noreferrer" }, linkMatch[1]));
+        nodes.push(
+          h("a", { key, href: linkMatch[2], target: "_blank", rel: "noreferrer" },
+            renderInlineWithOffset(linkMatch[1], prefix + "-a" + index, ranges, onMarkClick, offset + match.index + 1),
+          ),
+        );
       } else {
         nodes.push(token);
       }
     }
     lastIndex = match.index + token.length;
+    index += 1;
   }
-  if (lastIndex < text.length) nodes.push(text.slice(lastIndex));
+  if (lastIndex < text.length) {
+    nodes.push(...renderPlainSegment(text.slice(lastIndex), offset + lastIndex, prefix + "-tail", ranges, onMarkClick));
+  }
   return nodes;
 }
 
 /* 把批注套在文字上：高亮、下划线、带备注的批注、便签图标 */
-function renderInline(text, prefix, marks, onMarkClick) {
-  const ranges = marks && marks.length ? findMarkRanges(text, marks) : [];
-  if (ranges.length === 0) return inlineTokens(text, prefix);
-  const nodes = [];
-  let cursor = 0;
-  ranges.forEach((range, index) => {
-    if (range.start > cursor) nodes.push(...inlineTokens(text.slice(cursor, range.start), prefix + "-p" + index));
-    const key = prefix + "-m" + index;
-    const mark = range.mark;
-    const body = text.slice(range.start, range.end);
-    if (mark.type === "underline") {
-      nodes.push(h("u", { key, className: "lwb-md-ul" }, body));
-    } else if (mark.type === "note") {
-      nodes.push(h("span", { key, className: "lwb-md-note", title: mark.comment || "" }, body));
-    } else if (mark.type === "sticky") {
-      nodes.push(
-        h("span", { key, className: "lwb-md-note" },
-          body,
-          h("button", {
-            className: "lwb-md-pin",
-            title: mark.comment || "查看便签",
-            onClick: (event) => {
-              event.preventDefault();
-              if (onMarkClick) onMarkClick(mark);
-            },
-          }, h(IconNote, { size: 11 })),
-        ),
-      );
-    } else {
-      nodes.push(h("mark", { key, className: "lwb-md-hl" }, body));
-    }
-    cursor = range.end;
-  });
-  if (cursor < text.length) nodes.push(...inlineTokens(text.slice(cursor), prefix + "-tail"));
-  return nodes;
+function renderInline(text, prefix, ranges, onMarkClick) {
+  return renderInlineWithOffset(text, prefix, ranges, onMarkClick, 0);
 }
 
 function Markdown(props) {
@@ -212,22 +305,21 @@ function Markdown(props) {
         index += 1;
       }
       index += 1;
-      blocks.push(h("pre", { key: "pre-" + blocks.length }, h("code", null, code.join("\n"))));
+      blocks.push({ kind: "code", text: code.join("\n") });
       continue;
     }
 
     // 标题
     const heading = /^(#{1,4})\s+(.*)$/.exec(line);
     if (heading) {
-      const level = heading[1].length;
-      blocks.push(h("h" + level, { key: "h-" + blocks.length }, renderInline(heading[2], "h-" + blocks.length, marks, onMarkClick)));
+      blocks.push({ kind: "heading", level: heading[1].length, text: heading[2] });
       index += 1;
       continue;
     }
 
     // 分隔线
     if (/^\s*(---|\*\*\*)\s*$/.test(line)) {
-      blocks.push(h("hr", { key: "hr-" + blocks.length }));
+      blocks.push({ kind: "hr" });
       index += 1;
       continue;
     }
@@ -239,7 +331,7 @@ function Markdown(props) {
         quote.push(lines[index].replace(/^>\s?/, ""));
         index += 1;
       }
-      blocks.push(h("blockquote", { key: "q-" + blocks.length }, renderInline(quote.join(" "), "q-" + blocks.length, marks, onMarkClick)));
+      blocks.push({ kind: "quote", text: quote.join(" ") });
       continue;
     }
 
@@ -259,26 +351,7 @@ function Markdown(props) {
         rows.push(splitRow(lines[index]));
         index += 1;
       }
-      blocks.push(
-        h(
-          "table",
-          { key: "t-" + blocks.length },
-          h("thead", null, h("tr", null, header.map((cell, cellIndex) => h("th", { key: cellIndex }, renderInline(cell, "th" + cellIndex, marks, onMarkClick))))),
-          h(
-            "tbody",
-            null,
-            rows.map((row, rowIndex) =>
-              h(
-                "tr",
-                { key: rowIndex },
-                header.map((_, cellIndex) =>
-                  h("td", { key: cellIndex }, renderInline(row[cellIndex] || "", "td" + rowIndex + "-" + cellIndex, marks, onMarkClick)),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
+      blocks.push({ kind: "table", header, rows });
       continue;
     }
 
@@ -287,23 +360,13 @@ function Markdown(props) {
     const ordered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
     if (bullet || ordered) {
       const isOrdered = Boolean(ordered);
-      const items = [];
       while (index < lines.length) {
         const nextBullet = /^\s*[-*+]\s+(.*)$/.exec(lines[index]);
         const nextOrdered = /^\s*\d+[.)]\s+(.*)$/.exec(lines[index]);
         if (isOrdered ? !nextOrdered : !nextBullet) break;
-        items.push(isOrdered ? nextOrdered[1] : nextBullet[1]);
+        blocks.push({ kind: "listItem", ordered: isOrdered, text: isOrdered ? nextOrdered[1] : nextBullet[1] });
         index += 1;
       }
-      const listTag = isOrdered ? "ol" : "ul";
-      const keyBase = "list-" + blocks.length;
-      blocks.push(
-        h(
-          listTag,
-          { key: keyBase },
-          items.map((item, itemIndex) => h("li", { key: itemIndex }, renderInline(item, keyBase + "-" + itemIndex, marks, onMarkClick))),
-        ),
-      );
       continue;
     }
 
@@ -323,11 +386,64 @@ function Markdown(props) {
       paragraph.push(lines[index]);
       index += 1;
     }
-    const text = paragraph.join(" ");
-    blocks.push(h("p", { key: "p-" + blocks.length }, renderInline(text, "p-" + blocks.length, marks, onMarkClick)));
+    blocks.push({ kind: "paragraph", text: paragraph.join(" ") });
   }
 
-  return h("div", { className: "lwb-markdown" }, blocks.length ? blocks : h("p", null, source));
+  const rangesByBlock = buildMarkRanges(blocks, marks);
+  const rendered = [];
+  let cursor = 0;
+  while (cursor < blocks.length) {
+    const block = blocks[cursor];
+    const key = "b-" + cursor;
+
+    if (block.kind === "listItem") {
+      const ordered = block.ordered;
+      const items = [];
+      while (cursor < blocks.length && blocks[cursor].kind === "listItem" && blocks[cursor].ordered === ordered) {
+        const item = blocks[cursor];
+        items.push(h("li", { key: "li-" + cursor }, renderInline(item.text, "li-" + cursor, rangesByBlock[cursor], onMarkClick)));
+        cursor += 1;
+      }
+      rendered.push(h(ordered ? "ol" : "ul", { key }, items));
+      continue;
+    }
+
+    if (block.kind === "code") {
+      rendered.push(h("pre", { key }, h("code", null, block.text)));
+    } else if (block.kind === "heading") {
+      rendered.push(h("h" + block.level, { key }, renderInline(block.text, "h-" + cursor, rangesByBlock[cursor], onMarkClick)));
+    } else if (block.kind === "hr") {
+      rendered.push(h("hr", { key }));
+    } else if (block.kind === "quote") {
+      rendered.push(h("blockquote", { key }, renderInline(block.text, "q-" + cursor, rangesByBlock[cursor], onMarkClick)));
+    } else if (block.kind === "table") {
+      const header = block.header;
+      const rows = block.rows;
+      rendered.push(
+        h(
+          "table",
+          { key },
+          h("thead", null, h("tr", null, header.map((cell, cellIndex) => h("th", { key: cellIndex }, cell)))),
+          h(
+            "tbody",
+            null,
+            rows.map((row, rowIndex) =>
+              h(
+                "tr",
+                { key: rowIndex },
+                header.map((_, cellIndex) => h("td", { key: cellIndex }, row[cellIndex] || "")),
+              ),
+            ),
+          ),
+        ),
+      );
+    } else {
+      rendered.push(h("p", { key }, renderInline(block.text, "p-" + cursor, rangesByBlock[cursor], onMarkClick)));
+    }
+    cursor += 1;
+  }
+
+  return h("div", { className: "lwb-markdown" }, rendered.length ? rendered : h("p", null, source));
 }
 
 /* ---------------- 图标 ---------------- */
@@ -575,7 +691,7 @@ function Sidebar(props) {
       activeCourse && courseDocs.length === 0 && uploads.length === 0 && h("div", { className: "lwb-empty-box" },
         h("p", { className: "lwb-hint" }, "这门课程还没有资料"),
         h("button", { className: "lwb-btn lwb-btn-outline", onClick: () => fileRef.current && fileRef.current.click() }, h(IconUpload), " 上传 PDF"),
-        h("p", { className: "lwb-tiny" }, "支持 PDF / DOCX / PPTX / TXT / Markdown。非 PDF 会自动转成 Markdown 阅读。"),
+        h("p", { className: "lwb-tiny" }, "支持 PDF / DOCX / PPTX / TXT / Markdown。非 PDF 会直接抽取纯文本阅读，无需额外安装 Python。"),
       ),
 
       uploads.map((item) => h("div", { key: item.key, className: "lwb-upload" },
@@ -1159,7 +1275,7 @@ function Reader(props) {
   );
 }
 
-/* ---------------- Markdown 阅读（非 PDF） ---------------- */
+/* ---------------- 文本阅读（非 PDF） ---------------- */
 
 const FORMAT_LABELS = { pdf: "PDF", docx: "DOCX", pptx: "PPTX", txt: "TXT", md: "Markdown" };
 
@@ -1435,14 +1551,14 @@ function MarkdownReader(props) {
             }, "取消"),
             h("button", { className: "lwb-btn lwb-btn-primary", onClick: saveEdits, disabled: saving }, saving ? "保存中…" : "保存"),
           )
-          : h("button", { className: "lwb-btn lwb-btn-outline", title: "编辑这份 Markdown", onClick: startEditing }, h(IconEdit, { size: 13 }), " 编辑"),
+          : h("button", { className: "lwb-btn lwb-btn-outline", title: "编辑这份文本", onClick: startEditing }, h(IconEdit, { size: 13 }), " 编辑"),
       ),
     ),
     h(
       "div",
       { ref: scrollRef, className: "lwb-md-scroll" + (editing ? " lwb-md-editing" : ""), onMouseUp: handleMouseUp },
       phase === "loading"
-        ? h("div", { className: "lwb-md-state" }, h(Spinner), h("p", { className: "lwb-hint" }, "正在加载 Markdown…"))
+        ? h("div", { className: "lwb-md-state" }, h(Spinner), h("p", { className: "lwb-hint" }, "正在加载文本…"))
         : null,
       phase === "error"
         ? h(
@@ -1455,7 +1571,7 @@ function MarkdownReader(props) {
         : null,
       phase === "ready" && editing
         ? h(Fragment, null,
-          h("p", { className: "lwb-tiny lwb-editor-hint" }, "编辑的是解析后的 Markdown 副本，不会改动上传的原文件；Ctrl+S 保存。"),
+          h("p", { className: "lwb-tiny lwb-editor-hint" }, "编辑的是抽取出的文本副本，不会改动上传的原文件；Ctrl+S 保存。"),
           h("textarea", {
             ref: editRef,
             className: "lwb-md-editor",
@@ -1499,7 +1615,7 @@ function MarkdownReader(props) {
     h(
       "div",
       { className: "lwb-reader-foot" },
-      h("span", null, editing ? "编辑模式 · 保存后 AI 会读到最新内容" : "Markdown 阅读 · 选中文字可提问、高亮、下划线、记笔记；选中后点「便签」可贴便签"),
+      h("span", null, editing ? "编辑模式 · 保存后 AI 会读到最新内容" : "文本阅读 · 选中文字可提问、高亮、下划线、记笔记；选中后点「便签」可贴便签"),
       h("span", null, FORMAT_LABELS[doc.format] || doc.format),
     ),
 
@@ -1549,7 +1665,7 @@ function ChatPanel(props) {
     quote, onClearQuote, onSend, onStop, onClearChat, onQuick, onOpenKeyHelp,
     onSaveAnswer, onSaveCard, onJumpPage,
     width, onResizeStart, collapsed, onToggle, mode, onModeChange, scope, onScopeChange,
-    tab, onTabChange, dueCount,
+    tab, onTabChange, dueCount, planStrip,
   } = props;
 
   const [draft, setDraft] = React.useState("");
@@ -1622,6 +1738,8 @@ function ChatPanel(props) {
         h("button", { className: "lwb-icon-btn", title: "收起 AI 助教", onClick: onToggle }, h(IconRight)),
       ),
     ),
+
+    planStrip || null,
 
     h("div", {
       ref: scrollRef,
@@ -1754,7 +1872,7 @@ function ChatPanel(props) {
       ),
       h("div", { className: "lwb-context" },
         hasDoc ? h("span", { className: "lwb-ellipsis", title: doc.name }, "《" + doc.name + "》") : h("span", null, "未打开资料"),
-        hasDoc ? h("span", null, doc.format !== "pdf" ? "Markdown 阅读" : "第 " + page + " 页") : null,
+        hasDoc ? h("span", null, doc.format !== "pdf" ? "文本阅读" : "第 " + page + " 页") : null,
       ),
       quote
         ? h("div", { className: "lwb-quote lwb-quote-draft" },
@@ -2101,6 +2219,178 @@ function CardsPanel(props) {
   );
 }
 
+/* ---------------- 学习计划 ---------------- */
+
+const PLAN_LEVEL_OPTIONS = [
+  { value: "pass", label: "及格过关" },
+  { value: "concept", label: "弄懂概念" },
+  { value: "teach", label: "能讲给别人" },
+  { value: "score", label: "冲高分" },
+];
+
+const PLAN_STATUS_OPTIONS = [
+  { value: "fresh", label: "没学过" },
+  { value: "seen", label: "看过一遍" },
+  { value: "forgetful", label: "学过但记不住" },
+  { value: "advanced", label: "想拔高" },
+];
+
+const PLAN_MINUTES = [15, 30, 60, 90];
+
+/* 今日任务：页数按剩余页与剩余天数算，新卡按每天时间算，复习取到期卡 */
+function planToday(plan, stats, documents, courseId) {
+  const daysLeft = plan && plan.examDate
+    ? Math.max(1, Math.ceil((Date.parse(plan.examDate + "T23:59:59") - Date.now()) / 86400000))
+    : null;
+  const docs = (documents || []).filter((doc) => doc.courseId === courseId);
+  const totalPages = docs.reduce((sum, doc) => sum + (Number(doc.pageCount) || 0), 0);
+  const readPages = docs.reduce((sum, doc) => sum + (Number(doc.progress && doc.progress.page) || 0), 0);
+  const remain = Math.max(0, totalPages - readPages);
+  const span = daysLeft || 14;
+  const pagesToday = remain > 0 ? Math.max(1, Math.min(20, Math.ceil(remain / span))) : 0;
+  const minutes = plan && plan.dailyMinutes ? plan.dailyMinutes : 30;
+  const newCards = minutes >= 60 ? 4 : minutes >= 30 ? 3 : 2;
+  return { daysLeft, pagesToday, newCards, reviewDue: (stats && stats.due) || 0 };
+}
+
+function PlanModal(props) {
+  const { open, plan, stats, documents, courseId, onClose, onGenerate, busy } = props;
+  const [form, setForm] = React.useState({
+    examDate: "",
+    dailyMinutes: 30,
+    level: "concept",
+    status: "fresh",
+    concern: "",
+  });
+
+  React.useEffect(() => {
+    if (!open) return;
+    setForm({
+      examDate: (plan && plan.examDate) || "",
+      dailyMinutes: (plan && plan.dailyMinutes) || 30,
+      level: (plan && plan.level) || "concept",
+      status: (plan && plan.status) || "fresh",
+      concern: (plan && plan.concern) || "",
+    });
+  }, [open, plan]);
+
+  if (!open) return null;
+
+  const today = planToday(plan, stats, documents, courseId);
+  const hasPlan = Boolean(plan && plan.stages && plan.stages.length);
+
+  return h("div", { className: "lwb-modal-mask" },
+    h("div", { className: "lwb-modal" },
+      h("div", { className: "lwb-modal-head" },
+        h("div", null,
+          h("div", { className: "lwb-chat-name" }, hasPlan ? "学习计划" : "先定个计划，再开始学"),
+          h("div", { className: "lwb-tiny" }, hasPlan
+            ? "目标与节奏可以随时重设，阶段由 AI 给策略、任务量按真实进度算"
+            : "花 30 秒告诉我目标和节奏，AI 会给出可执行的阶段安排"),
+        ),
+        h("button", { className: "lwb-icon-btn", title: "关闭", onClick: onClose }, h(IconClose)),
+      ),
+
+      hasPlan
+        ? h(Fragment, null,
+          plan.note ? h("p", { className: "lwb-plan-note" }, plan.note) : null,
+          h("div", { className: "lwb-plan-meta" },
+            h("span", { className: "lwb-pill" }, plan.examDate ? (today.daysLeft === null ? "考试日期已设" : "距考试 " + today.daysLeft + " 天") : "未设考试日期"),
+            h("span", { className: "lwb-pill" }, "每天 " + plan.dailyMinutes + " 分钟"),
+            h("span", { className: "lwb-pill" }, "目标：" + ((PLAN_LEVEL_OPTIONS.find((item) => item.value === plan.level) || {}).label || "弄懂概念")),
+            plan.generatedBy === "fallback" ? h("span", { className: "lwb-tiny" }, "（模型不可用，按通用节奏生成）") : null,
+          ),
+          h("div", { className: "lwb-plan-today" },
+            h("span", { className: "lwb-caption" }, "今天建议"),
+            h("div", { className: "lwb-plan-tasks" },
+              h("span", null, today.pagesToday ? "读 " + today.pagesToday + " 页" : "资料已读完"),
+              h("span", null, "存 " + today.newCards + " 张新卡"),
+              h("span", null, "复习 " + today.reviewDue + " 张到期卡"),
+            ),
+          ),
+          h("div", { className: "lwb-plan-stages" },
+            plan.stages.map((stage, index) => h("div", { key: index, className: "lwb-plan-stage" },
+              h("span", { className: "lwb-plan-stage-no" }, String(index + 1)),
+              h("div", null,
+                h("div", { className: "lwb-plan-stage-title" }, stage.title),
+                h("div", { className: "lwb-plan-stage-text" }, stage.principle),
+              ),
+            )),
+          ),
+          h("div", { className: "lwb-row lwb-modal-actions" },
+            h("button", { className: "lwb-btn lwb-btn-outline", onClick: () => onGenerate(form) }, "重新生成"),
+            h("button", { className: "lwb-btn lwb-btn-primary", onClick: onClose }, "开始学习"),
+          ),
+        )
+        : h(Fragment, null,
+          h("div", { className: "lwb-form-row" },
+            h("span", { className: "lwb-caption" }, "考试日期（可暂不确定）"),
+            h("div", { className: "lwb-row" },
+              h("input", {
+                className: "lwb-input",
+                type: "date",
+                value: form.examDate || "",
+                onChange: (event) => setForm((prev) => ({ ...prev, examDate: event.target.value })),
+                style: { maxWidth: 180 },
+              }),
+              h("button", { className: "lwb-mini-btn", onClick: () => setForm((prev) => ({ ...prev, examDate: "" })) }, "暂不确定"),
+            ),
+          ),
+
+          h("div", { className: "lwb-form-row" },
+            h("span", { className: "lwb-caption" }, "每天能投入"),
+            h("div", { className: "lwb-chip-row" },
+              PLAN_MINUTES.map((minutes) => h("button", {
+                key: minutes,
+                className: "lwb-mode" + (form.dailyMinutes === minutes ? " is-active" : ""),
+                onClick: () => setForm((prev) => ({ ...prev, dailyMinutes: minutes })),
+              }, minutes + " 分钟")),
+            ),
+          ),
+
+          h("div", { className: "lwb-form-row" },
+            h("span", { className: "lwb-caption" }, "想达到什么程度"),
+            h("div", { className: "lwb-chip-row" },
+              PLAN_LEVEL_OPTIONS.map((item) => h("button", {
+                key: item.value,
+                className: "lwb-mode" + (form.level === item.value ? " is-active" : ""),
+                onClick: () => setForm((prev) => ({ ...prev, level: item.value })),
+              }, item.label)),
+            ),
+          ),
+
+          h("div", { className: "lwb-form-row" },
+            h("span", { className: "lwb-caption" }, "现在的状态"),
+            h("div", { className: "lwb-chip-row" },
+              PLAN_STATUS_OPTIONS.map((item) => h("button", {
+                key: item.value,
+                className: "lwb-mode" + (form.status === item.value ? " is-active" : ""),
+                onClick: () => setForm((prev) => ({ ...prev, status: item.value })),
+              }, item.label)),
+            ),
+          ),
+
+          h("div", { className: "lwb-form-row" },
+            h("span", { className: "lwb-caption" }, "最担心什么（可选）"),
+            h("textarea", {
+              className: "lwb-textarea lwb-plan-concern",
+              rows: 2,
+              maxLength: 400,
+              placeholder: "比如：概念太多记不住 / 计算题总错 / 老师强调的部分没听懂",
+              value: form.concern,
+              onChange: (event) => setForm((prev) => ({ ...prev, concern: event.target.value })),
+            }),
+          ),
+
+          h("div", { className: "lwb-row lwb-modal-actions" },
+            h("button", { className: "lwb-btn lwb-btn-primary", disabled: busy, onClick: () => onGenerate(form) },
+              busy ? "正在生成计划…" : "生成我的计划"),
+          ),
+        ),
+    ),
+  );
+}
+
 /* ---------------- 主页面 ---------------- */
 
 function WorkbenchPage() {
@@ -2135,6 +2425,9 @@ function WorkbenchPage() {
   const [cardFilter, setCardFilter] = React.useState("all");
   const [quiz, setQuiz] = React.useState(null);
   const [cardsBusy, setCardsBusy] = React.useState(false);
+  const [planInfo, setPlanInfo] = React.useState(null);
+  const [planOpen, setPlanOpen] = React.useState(false);
+  const [planBusy, setPlanBusy] = React.useState(false);
   const [scope, setScope] = React.useState(() => {
     try {
       return localStorage.getItem("alw.scope") === "document" ? "document" : "page";
@@ -2308,6 +2601,43 @@ function WorkbenchPage() {
     loadCards(courseId);
     setQuiz(null);
   }, [courseId, loadCards]);
+
+  const loadPlan = React.useCallback(async (nextCourseId) => {
+    if (!nextCourseId) {
+      setPlanInfo(null);
+      return;
+    }
+    try {
+      const data = await request("plan?courseId=" + encodeURIComponent(nextCourseId));
+      setPlanInfo(data);
+    } catch {
+      setPlanInfo(null);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    loadPlan(courseId);
+    setPlanOpen(false);
+  }, [courseId, loadPlan]);
+
+  async function generatePlan(form) {
+    if (!courseId || planBusy) return;
+    setPlanBusy(true);
+    try {
+      const data = await request("plan/generate", {
+        method: "POST",
+        body: JSON.stringify({ courseId, ...form }),
+      });
+      setPlanInfo(data);
+      notify(data.plan && data.plan.generatedBy === "fallback"
+        ? "模型暂时不可用，已按通用节奏生成一份计划。"
+        : "计划已生成，可以开始学了。");
+    } catch (error) {
+      notify("生成计划失败：" + error.message);
+    } finally {
+      setPlanBusy(false);
+    }
+  }
 
   /* 每天第一次打开时提醒到期的卡片 */
   React.useEffect(() => {
@@ -2840,6 +3170,24 @@ function WorkbenchPage() {
     };
   }
 
+  const planActive = Boolean(planInfo && planInfo.plan && Array.isArray(planInfo.plan.stages) && planInfo.plan.stages.length);
+  const planTodayData = planActive ? planToday(planInfo.plan, planInfo.stats, documents, courseId) : null;
+  const planStrip = courseId
+    ? h("button", {
+      className: "lwb-plan-strip" + (planActive ? "" : " is-empty"),
+      title: planActive ? "查看学习计划与今日任务" : "制定学习计划",
+      onClick: () => setPlanOpen(true),
+    },
+      h(IconNote, { size: 12 }),
+      h("span", { className: "lwb-ellipsis" },
+        planActive
+          ? (planTodayData.daysLeft ? "距考 " + planTodayData.daysLeft + " 天 · " : "") +
+            "今日：读 " + planTodayData.pagesToday + " 页 / 新卡 " + planTodayData.newCards + " / 复习 " + planTodayData.reviewDue
+          : "还没有学习计划 · 点这里花 30 秒定一个",
+      ),
+    )
+    : null;
+
   if (phase === "loading") {
     return h("div", { className: "lwb-page lwb-center" }, h(Spinner), h("p", { className: "lwb-hint" }, "正在加载学习工作台…"));
   }
@@ -2975,6 +3323,7 @@ function WorkbenchPage() {
             tab,
             onTabChange: setTab,
             dueCount: cardSummary.due,
+            planStrip,
             onOpenKeyHelp: () => notify("模型由 Harness 的默认模型设置提供，请在 Harness 设置的 Models 中选择可用模型。"),
             width: rightWidth,
             onResizeStart: startResize("right"),
@@ -2982,6 +3331,17 @@ function WorkbenchPage() {
             onToggle: () => setRightCollapsed((value) => !value),
           }),
     ),
+
+    h(PlanModal, {
+      open: planOpen,
+      plan: planInfo ? planInfo.plan : null,
+      stats: planInfo ? planInfo.stats : null,
+      documents,
+      courseId,
+      busy: planBusy,
+      onClose: () => setPlanOpen(false),
+      onGenerate: generatePlan,
+    }),
 
     toast ? h("div", { className: "lwb-toast" }, toast) : null,
   );
@@ -3205,6 +3565,28 @@ const CSS = `
 .lwb-cite-row{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:4px}
 .lwb-cite-btn{appearance:none;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-brand-primary);font-size:10.5px;padding:1px 7px;border-radius:999px;cursor:pointer}
 .lwb-cite-btn:hover{background:var(--dsw-alias-bg-layer-2)}
+
+/* 学习计划 */
+.lwb-plan-strip{display:flex;align-items:center;gap:5px;width:100%;flex:none;padding:5px 10px;border:0;border-bottom:1px solid var(--dsw-alias-border-l1);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 7%,transparent);color:var(--dsw-alias-label-primary);font-size:10.5px;cursor:pointer;text-align:left}
+.lwb-plan-strip:hover{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent)}
+.lwb-plan-strip.is-empty{color:var(--dsw-alias-label-secondary);background:transparent}
+.lwb-plan-strip.is-empty:hover{background:var(--dsw-alias-bg-layer-2)}
+.lwb-modal-mask{position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.34);display:flex;align-items:center;justify-content:center;padding:24px}
+.lwb-modal{width:min(560px,100%);max-height:86vh;overflow:auto;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:14px;box-shadow:0 20px 50px rgba(0,0,0,.28);padding:16px;display:flex;flex-direction:column;gap:10px}
+.lwb-modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+.lwb-modal-actions{justify-content:flex-end;margin-top:4px}
+.lwb-form-row{display:flex;flex-direction:column;gap:5px}
+.lwb-chip-row{display:flex;gap:4px;flex-wrap:wrap}
+.lwb-plan-concern{min-height:48px;max-height:96px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;padding:6px 8px}
+.lwb-plan-note{margin:0;font-size:12.5px;line-height:1.7;color:var(--dsw-alias-label-primary);border-left:2px solid var(--dsw-alias-brand-primary);padding-left:8px}
+.lwb-plan-meta{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.lwb-plan-today{border:1px solid var(--dsw-alias-border-l1);border-radius:9px;padding:7px 9px;display:flex;flex-direction:column;gap:4px}
+.lwb-plan-tasks{display:flex;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--dsw-alias-label-primary)}
+.lwb-plan-stages{display:flex;flex-direction:column;gap:8px}
+.lwb-plan-stage{display:flex;gap:8px;align-items:flex-start}
+.lwb-plan-stage-no{flex:none;width:18px;height:18px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-brand-primary);font-size:10.5px;display:flex;align-items:center;justify-content:center;margin-top:1px}
+.lwb-plan-stage-title{font-size:12.5px;font-weight:600}
+.lwb-plan-stage-text{font-size:12px;line-height:1.65;color:var(--dsw-alias-label-secondary)}
 
 /* 掌握情况 / 知识卡 */
 .lwb-card-filters{flex:none;display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:7px 10px;border-bottom:1px solid var(--dsw-alias-border-l1)}

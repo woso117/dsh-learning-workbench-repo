@@ -64,7 +64,12 @@ const routes = {
   },
   "/learning-workbench/documents/markdown?id=doc-1": "# 需求与供给\n\n需求定律：价格上升，需求量减少。",
   "/learning-workbench/chat?courseId=course-1&documentId=doc-1": { messages: [] },
-  "/learning-workbench/annotations?documentId=doc-1": { annotations: [] },
+  "/learning-workbench/annotations?documentId=doc-1": {
+    annotations: [
+      { id: "ann-1", documentId: "doc-1", page: 1, type: "underline", text: "需求与供给 需求定律", comment: "", rects: [] },
+      { id: "ann-2", documentId: "doc-1", page: 1, type: "highlight", text: "价格上升", comment: "", rects: [] },
+    ],
+  },
   "/learning-workbench/notes?courseId=course-1&documentId=doc-1": { notes: [] },
   "/learning-workbench/cards?courseId=course-1": {
     cards: [
@@ -91,6 +96,11 @@ const routes = {
       },
     ],
     summary: { total: 1, due: 0, weak: 0, mastered: 0 },
+  },
+  "/learning-workbench/plan?courseId=course-1": {
+    plan: null,
+    stats: { documents: 1, pages: 4, cards: 1, mastered: 0, weak: 0, due: 0 },
+    daysLeft: null,
   },
 };
 
@@ -161,13 +171,34 @@ const checks = [
   ["renders page shell", html.includes("学习工作台")],
   ["renders brand subtitle", html.includes("AI Learning Workspace")],
   ["renders course from state", html.includes("微观经济学（测试）")],
-  ["renders markdown reader", html.includes("Markdown 阅读")],
+  ["renders text reader", html.includes("文本阅读")],
   ["renders converted content", html.includes("需求定律")],
+  ["renders cross-paragraph underline", html.includes('class="lwb-md-ul"')],
+  ["renders highlight", html.includes('class="lwb-md-hl"')],
   ["shows AI panel", html.includes("AI 助教")],
   ["shows underline hint", html.includes("下划线")],
   ["shows mode switch", html.includes("资料+补充")],
   ["shows whole-doc toggle", html.includes("整本资料")],
+  ["shows plan entry", html.includes("还没有学习计划")],
 ];
+
+/* 打开学习计划问卷 */
+const planEntry = [...container.querySelectorAll("button")].find((node) => (node.getAttribute("title") || "") === "制定学习计划");
+if (planEntry) {
+  await React.act(async () => {
+    planEntry.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  });
+}
+const planHtml = container.innerHTML;
+checks.push(["opens plan survey", planHtml.includes("考试日期")]);
+checks.push(["shows plan generate button", planHtml.includes("生成我的计划")]);
+
+const planClose = [...container.querySelectorAll("button")].find((node) => (node.getAttribute("title") || "") === "关闭");
+if (planClose) {
+  await React.act(async () => {
+    planClose.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  });
+}
 
 /* 切到「掌握」面板，验证知识卡渲染 */
 const toggle = [...container.querySelectorAll("button")].find((node) => (node.getAttribute("title") || "") === "掌握情况与今日复习");

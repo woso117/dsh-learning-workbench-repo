@@ -12,18 +12,13 @@ import path from "node:path";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 
-// 临时 DSH_HOME 会让插件找不到随附 Python，这里显式指回真实安装
-const realPython = path.join(
-  os.homedir(), ".dsh", "dsh-runtimes", "dsh-primary-runtime", "dependencies", "python", "python.exe",
-);
-if (!process.env.DSH_LW_PYTHON && existsSync(realPython)) process.env.DSH_LW_PYTHON = realPython;
-
 const tmpHome = await mkdtemp(path.join(os.tmpdir(), "dsh-lwb-smoke-"));
 process.env.DSH_HOME = tmpHome;
 
 const { apply } = await import("../index.js");
 
 const calls = [];
+let planReply = "good";
 let rawHandler = null;
 let dispose = null;
 const ctx = {
@@ -45,7 +40,11 @@ const ctx = {
             ? '{"score":2,"verdict":"基本正确","reason":"定义说对了，但没说明适用条件","advice":"补一句适用条件，并举一个身边的例子"}'
             : system.includes("出题助教")
               ? "请用你自己的话解释这张卡片的核心概念，并举一个你身边的例子。"
-              : "这是测试回答。";
+              : system.includes("学习计划教练")
+                ? planReply === "good"
+                  ? '{"note":"先把框架搭起来，再逐步补薄弱。","stages":[{"title":"搭框架","principle":"通读章节，每节存 1-2 张卡。"},{"title":"精读补卡","principle":"逐节精读，用自己的话写卡。"},{"title":"回忆自测","principle":"合上资料逐张测，答不出的立刻补。"}]}'
+                  : "抱歉，我暂时无法给出结构化计划。"
+                : "这是测试回答。";
           return (async function* () {
             yield { type: "text-delta", text };
             yield { type: "finish", reason: { kind: "stop" } };
@@ -120,7 +119,7 @@ const upload = await jsonFetch("/learning-workbench/documents?courseId=" + encod
   headers: { "content-type": "text/markdown", "x-file-name": encodeURIComponent("手写笔记.md") },
   body: Buffer.from(original, "utf8"),
 });
-check("上传成功且转为 Markdown", upload.status === 201 && upload.data.document.hasMarkdown, upload.data);
+check("上传成功并抽取文本", upload.status === 201 && upload.data.document.hasMarkdown, upload.data);
 const docId = upload.data.document.id;
 
 const before = await (await fetch(base + "/learning-workbench/documents/markdown?id=" + encodeURIComponent(docId))).text();
@@ -267,7 +266,45 @@ check("编辑卡片", patched.status === 200 && patched.data.card.front === "机
 const deletedCard = await jsonFetch("/learning-workbench/cards?id=" + encodeURIComponent(cardId), { method: "DELETE" });
 check("删除卡片", deletedCard.status === 200 && deletedCard.data.deleted, deletedCard.data);
 
-console.log("7) 清理");
+console.log("7) 学习计划");
+const noPlan = await jsonFetch("/learning-workbench/plan?courseId=" + encodeURIComponent(courseId));
+check("新课程还没有计划", noPlan.status === 200 && noPlan.data.plan === null, noPlan.data);
+
+const examDate = new Date(Date.now() + 21 * 86400000).toISOString().slice(0, 10);
+planReply = "bad";
+const fallbackPlan = await jsonFetch("/learning-workbench/plan/generate", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ courseId, examDate, dailyMinutes: 30, level: "concept", status: "seen", concern: "概念太多" }),
+});
+check("模型返回非 JSON 时用兜底阶段", fallbackPlan.status === 200 && fallbackPlan.data.plan.generatedBy === "fallback" && fallbackPlan.data.plan.stages.length >= 2, fallbackPlan.data.plan);
+check("记录考试天数与每日时间", fallbackPlan.data.plan.dailyMinutes === 30 && fallbackPlan.data.daysLeft >= 19, { daysLeft: fallbackPlan.data.daysLeft, minutes: fallbackPlan.data.plan.dailyMinutes });
+
+planReply = "good";
+const aiPlan = await jsonFetch("/learning-workbench/plan/generate", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ courseId, examDate, dailyMinutes: 60, level: "teach", status: "forgetful", concern: "公式总记混" }),
+});
+check("模型可用时采用 AI 阶段", aiPlan.status === 200 && aiPlan.data.plan.generatedBy === "ai" && aiPlan.data.plan.stages.length === 3, aiPlan.data.plan);
+check("阶段含标题与说明", Boolean(aiPlan.data.plan.stages[0].title) && Boolean(aiPlan.data.plan.stages[0].principle), aiPlan.data.plan.stages[0]);
+check("AI 总览已保存", String(aiPlan.data.plan.note).includes("框架"), aiPlan.data.plan.note);
+
+const readPlan = await jsonFetch("/learning-workbench/plan?courseId=" + encodeURIComponent(courseId));
+check("读回计划与统计", readPlan.status === 200 && readPlan.data.plan.dailyMinutes === 60 && readPlan.data.stats.documents >= 2, readPlan.data.stats);
+
+const updatedPlan = await jsonFetch("/learning-workbench/plan", {
+  method: "PUT",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ courseId, examDate: null, dailyMinutes: 15, level: "pass", status: "fresh", concern: "" }),
+});
+check("改计划保留阶段", updatedPlan.status === 200 && updatedPlan.data.plan.dailyMinutes === 15 && updatedPlan.data.plan.stages.length === 3, updatedPlan.data.plan);
+check("清空考试日期", updatedPlan.data.plan.examDate === null && updatedPlan.data.daysLeft === null, updatedPlan.data);
+
+const droppedPlan = await jsonFetch("/learning-workbench/plan?courseId=" + encodeURIComponent(courseId), { method: "DELETE" });
+check("删除计划", droppedPlan.status === 200 && droppedPlan.data.deleted, droppedPlan.data);
+
+console.log("8) 清理");
 const cleanup = await jsonFetch("/learning-workbench/courses?id=" + encodeURIComponent(courseId), { method: "DELETE" });
 check("删除测试课程", cleanup.status === 200, cleanup.data);
 

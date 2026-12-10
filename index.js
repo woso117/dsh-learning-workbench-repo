@@ -8,12 +8,12 @@
  *  - streaming answers through the Harness `llm` service
  */
 import { promises as fsp } from "node:fs";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { extractDocumentText } from "./lib/doc-text.js";
 
 const ROUTE_PREFIX = "/learning-workbench";
 const PLUGIN_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -112,7 +112,7 @@ function ensureDirs() {
 }
 
 function emptyState() {
-  return { version: 1, courses: [], documents: [], chats: {}, annotations: [], notes: [], cards: [] };
+  return { version: 1, courses: [], documents: [], chats: {}, annotations: [], notes: [], cards: [], plans: {} };
 }
 
 async function loadState() {
@@ -129,6 +129,7 @@ async function loadState() {
       annotations: Array.isArray(parsed.annotations) ? parsed.annotations : [],
       notes: Array.isArray(parsed.notes) ? parsed.notes : [],
       cards: Array.isArray(parsed.cards) ? parsed.cards : [],
+      plans: parsed.plans && typeof parsed.plans === "object" ? parsed.plans : {},
     };
   } catch {
     state.loaded = emptyState();
@@ -189,53 +190,6 @@ function readMarkdown(docId) {
   }
   state.markdownCache.set(docId, value);
   return value;
-}
-
-function findPython() {
-  const configured = process.env.DSH_LW_PYTHON;
-  if (configured && existsSync(configured)) return configured;
-  const home = process.env.DSH_HOME || path.join(os.homedir(), ".dsh");
-  const bundled = path.join(
-    home,
-    "dsh-runtimes",
-    "dsh-primary-runtime",
-    "dependencies",
-    "python",
-    "python.exe",
-  );
-  if (existsSync(bundled)) return bundled;
-  return process.platform === "win32" ? "py" : "python3";
-}
-
-function convertToMarkdown(filePath, ext) {
-  const script = path.join(PLUGIN_DIR, "scripts", "markitdown_cli.py");
-  if (!existsSync(script)) throw new Error("缺少 MarkItDown 转换脚本，请重新安装插件");
-  const python = findPython();
-  const result = spawnSync(python, [script, filePath], {
-    encoding: "utf8",
-    timeout: 180_000,
-    maxBuffer: 100 * 1024 * 1024,
-    env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" },
-  });
-  if (result.error) throw new Error(`无法启动 Python：${result.error.message}`);
-  if (result.status !== 0) {
-    const detail = String(result.stderr || "").trim();
-    if (/No module named ['"]markitdown['"]/i.test(detail)) {
-      throw new Error(
-        `未安装 MarkItDown。请运行：${python} -m pip install "markitdown[pdf,docx,pptx]"`,
-      );
-    }
-    throw new Error(detail.slice(0, 600) || `转换失败（退出码 ${result.status}）`);
-  }
-  let markdown = String(result.stdout || "").trim();
-  if (!markdown) throw new Error("转换结果为空，可能是扫描件或文件已损坏");
-  if (ext === ".pptx") {
-    markdown = markdown.replace(
-      /<!--\s*Slide number:\s*(\d+)\s*-->/gi,
-      (_match, number) => `\n\n## 幻灯片 ${number}\n\n`,
-    );
-  }
-  return markdown;
 }
 
 function textPath(docId) {
@@ -354,6 +308,69 @@ function parseJsonLoose(text) {
   } catch {
     return null;
   }
+}
+
+/* ---------------- 学习计划 ---------------- */
+
+const PLAN_LEVELS = ["pass", "concept", "teach", "score"];
+const PLAN_STATUS = ["fresh", "seen", "forgetful", "advanced"];
+const LEVEL_TEXT = { pass: "及格过关", concept: "弄懂概念", teach: "能讲给别人", score: "冲高分" };
+const STATUS_TEXT = { fresh: "完全没学过", seen: "粗略看过一遍", forgetful: "学过但记不住", advanced: "想拔高" };
+
+function planOf(s, courseId) {
+  return (s.plans || {})[courseId] || null;
+}
+
+function normalizeExamDate(value) {
+  const text = String(value || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return null;
+  const at = Date.parse(text + "T00:00:00");
+  return Number.isFinite(at) ? text : null;
+}
+
+function clampInt(value, min, max, fallbackValue) {
+  const number = Math.floor(Number(value));
+  if (!Number.isFinite(number)) return fallbackValue;
+  return Math.min(max, Math.max(min, number));
+}
+
+function planDaysLeft(plan) {
+  if (!plan || !plan.examDate) return null;
+  const at = Date.parse(plan.examDate + "T23:59:59");
+  if (!Number.isFinite(at)) return null;
+  return Math.max(0, Math.ceil((at - Date.now()) / 86400000));
+}
+
+function courseTotals(s, courseId) {
+  const docs = s.documents.filter((doc) => doc.courseId === courseId);
+  const pages = docs.reduce((sum, doc) => sum + (Number(doc.pageCount) || 0), 0);
+  const cards = (s.cards || []).filter((card) => card.courseId === courseId);
+  return {
+    documents: docs.length,
+    pages,
+    cards: cards.length,
+    mastered: cards.filter((card) => cardLevel(card) === "mastered").length,
+    weak: cards.filter((card) => cardLevel(card) === "weak").length,
+    due: cards.filter((card) => isDue(card)).length,
+  };
+}
+
+/* 模型不可用时的兜底阶段，保证计划永远可用 */
+function fallbackStages({ days, level }) {
+  const stages = [
+    { title: "先搭框架", principle: "先通读要用的章节，每节挑 1-2 个核心概念存成卡；这一遍不追求记住细节。" },
+    { title: "精读与补卡", principle: "逐节精读，把讲不清的地方补成卡；卡片背面用自己的话写，不抄原文。" },
+  ];
+  if (days === null || days > 10) {
+    stages.push({ title: "补薄弱", principle: "只看薄弱卡与答错的题，把错因写进卡片背面；同类错误连续两次就重读原文。" });
+  }
+  if (days === null || days > 4) {
+    stages.push({ title: "回忆式自测", principle: "合上资料，用「测一测」逐张过；先回忆再看答案，答不出的立刻标记。" });
+  }
+  if (level === "score" || level === "teach") {
+    stages.push({ title: "讲给别人听", principle: "每张卡假装讲给同学听：定义、为什么、举一个反例；讲不出来的就是没掌握。" });
+  }
+  return stages;
 }
 
 /* ---------------- 检索 ---------------- */
@@ -518,7 +535,7 @@ async function buildPrompt(s, { courseId, documentId, page, selectedText, questi
     if (markdown) {
       hasMaterial = true;
       parts.push(
-        `【课程资料 · Markdown 解析】（${doc.name}）\n${markdown.slice(0, Math.floor(MAX_CONTEXT_CHARS * 0.7))}`,
+        `【课程资料 · 文本解析】（${doc.name}）\n${markdown.slice(0, Math.floor(MAX_CONTEXT_CHARS * 0.7))}`,
       );
     }
   }
@@ -808,6 +825,7 @@ function createHandler(ctx) {
         state.markdownCache.delete(doc.id);
       }
       delete s.chats[`course:${courseId}`];
+      delete s.plans[courseId];
       await persist();
       return json({ deleted: true });
     }
@@ -852,16 +870,17 @@ function createHandler(ctx) {
       let pageCount = 0;
       if (format !== "pdf") {
         try {
-          markdown = convertToMarkdown(filePath, ext);
+          /* 非 PDF 直接在 Node 里抽文本：不依赖 Python / MarkItDown，纯文本也不需要 Markdown 转换。 */
+          const extracted = extractDocumentText(buffer, { format, ext });
+          markdown = String(extracted.markdown || "").trim();
+          if (!markdown) throw new Error("没有提取到文字，可能是空文档或文件已损坏");
+          pageCount = Number(extracted.pageCount) || 0;
           await fsp.writeFile(markdownPath(docId), markdown, "utf8");
           state.markdownCache.set(docId, markdown);
-          if (format === "pptx") {
-            pageCount = (markdown.match(/^## 幻灯片 \d+/gm) || []).length;
-          }
         } catch (error) {
           await fsp.rm(filePath, { force: true }).catch(() => undefined);
           return fail(
-            `转换失败：${error instanceof Error ? error.message : String(error)}`,
+            `解析失败：${error instanceof Error ? error.message : String(error)}`,
             422,
             "CONVERT_FAILED",
           );
@@ -942,7 +961,7 @@ function createHandler(ctx) {
       const doc = docOf(s, docId);
       if (!doc) return fail("资料不存在", 404, "NO_DOCUMENT");
       const markdown = readMarkdown(docId);
-      if (!markdown) return fail("这份资料没有 Markdown 解析结果", 404, "NO_MARKDOWN");
+      if (!markdown) return fail("这份资料没有文本解析结果", 404, "NO_MARKDOWN");
       return new Response(markdown, {
         headers: {
           "content-type": "text/markdown; charset=utf-8",
@@ -1390,6 +1409,126 @@ function createHandler(ctx) {
         feedback,
         card: { ...card, level: cardLevel(card), due: isDue(card) },
       });
+    }
+
+    /* ---- 学习计划 ---- */
+    if (method === "GET" && route === "plan") {
+      const courseId = String(url.searchParams.get("courseId") || "");
+      if (!courseOf(s, courseId)) return fail("课程不存在", 404, "NO_COURSE");
+      const plan = planOf(s, courseId);
+      return json({ plan, stats: courseTotals(s, courseId), daysLeft: planDaysLeft(plan) });
+    }
+
+    if (method === "PUT" && route === "plan") {
+      const body = await request.json().catch(() => null);
+      if (!body) return fail("请求体不是合法 JSON", 400, "INVALID_BODY");
+      const courseId = String(body.courseId || "");
+      if (!courseOf(s, courseId)) return fail("课程不存在", 404, "NO_COURSE");
+      const now = new Date().toISOString();
+      const previous = planOf(s, courseId) || {};
+      const plan = {
+        examDate: normalizeExamDate(body.examDate),
+        dailyMinutes: clampInt(body.dailyMinutes, 5, 240, 30),
+        level: PLAN_LEVELS.includes(String(body.level)) ? String(body.level) : "concept",
+        status: PLAN_STATUS.includes(String(body.status)) ? String(body.status) : "fresh",
+        concern: String(body.concern || "").trim().slice(0, 400),
+        note: String(previous.note || ""),
+        stages: Array.isArray(previous.stages) ? previous.stages : [],
+        createdAt: previous.createdAt || now,
+        updatedAt: now,
+        generatedBy: previous.generatedBy || "none",
+      };
+      s.plans[courseId] = plan;
+      await persist();
+      return json({ plan, stats: courseTotals(s, courseId), daysLeft: planDaysLeft(plan) });
+    }
+
+    if (method === "DELETE" && route === "plan") {
+      const courseId = String(url.searchParams.get("courseId") || "");
+      if (!courseOf(s, courseId)) return fail("课程不存在", 404, "NO_COURSE");
+      delete s.plans[courseId];
+      await persist();
+      return json({ deleted: true });
+    }
+
+    /* 让 AI 基于目标与课程规模给阶段策略；失败时用本地兜底，计划不会没有 */
+    if (method === "POST" && route === "plan/generate") {
+      const body = await request.json().catch(() => null);
+      if (!body) return fail("请求体不是合法 JSON", 400, "INVALID_BODY");
+      const courseId = String(body.courseId || "");
+      const course = courseOf(s, courseId);
+      if (!course) return fail("课程不存在", 404, "NO_COURSE");
+      const draft = {
+        examDate: normalizeExamDate(body.examDate),
+        dailyMinutes: clampInt(body.dailyMinutes, 5, 240, 30),
+        level: PLAN_LEVELS.includes(String(body.level)) ? String(body.level) : "concept",
+        status: PLAN_STATUS.includes(String(body.status)) ? String(body.status) : "fresh",
+        concern: String(body.concern || "").trim().slice(0, 400),
+      };
+      const stats = courseTotals(s, courseId);
+      const days = planDaysLeft(draft);
+
+      let note = "";
+      let stages = [];
+      try {
+        const raw = await generateText(ctx, {
+          system: [
+            "你是学习计划教练。根据学生的目标、可投入时间和课程规模，给出 2-5 个阶段的学习策略。",
+            "只输出 JSON，不要其他文字，格式：",
+            '{"note":"一句话总览，不超过 60 字","stages":[{"title":"阶段名，不超过 12 字","principle":"这一阶段怎么做、为什么，不超过 100 字"}]}',
+            "硬性要求：",
+            "- 不要编造具体日期、页数、题量；只给顺序、重点与方法。",
+            "- 阶段要有递进：先框架，再精读，再补薄弱，最后回忆自测。",
+            "- 距离考试 <=7 天时压缩为 2-3 个阶段，优先能拿分的内容。",
+            "- 学生已说明的顾虑要在某个阶段里被回应。",
+          ].join("\n"),
+          user: [
+            `课程：${course.name}`,
+            `目标掌握程度：${LEVEL_TEXT[draft.level]}`,
+            `当前状态：${STATUS_TEXT[draft.status]}`,
+            `每天可投入：${draft.dailyMinutes} 分钟`,
+            days === null ? "距离考试：未设置" : `距离考试：${days} 天`,
+            `资料：${stats.documents} 份，共 ${stats.pages} 页`,
+            `已有知识卡：${stats.cards} 张（已掌握 ${stats.mastered}，薄弱 ${stats.weak}）`,
+            `学生最担心的：${draft.concern || "未填写"}`,
+          ].join("\n"),
+          temperature: 0.4,
+        });
+        const parsed = parseJsonLoose(raw);
+        if (parsed && Array.isArray(parsed.stages) && parsed.stages.length > 0) {
+          note = String(parsed.note || "").slice(0, 200);
+          stages = parsed.stages
+            .slice(0, 5)
+            .map((item) => ({
+              title: String(item.title || "").trim().slice(0, 30),
+              principle: String(item.principle || "").trim().slice(0, 240),
+            }))
+            .filter((item) => item.title && item.principle);
+        }
+      } catch {
+        /* 回退到本地模板 */
+      }
+
+      let generatedBy = "ai";
+      if (stages.length === 0) {
+        stages = fallbackStages({ days, level: draft.level });
+        note = "按可投入时间与课程规模生成的通用节奏。";
+        generatedBy = "fallback";
+      }
+
+      const now = new Date().toISOString();
+      const previous = planOf(s, courseId) || {};
+      const plan = {
+        ...draft,
+        note,
+        stages,
+        createdAt: previous.createdAt || now,
+        updatedAt: now,
+        generatedBy,
+      };
+      s.plans[courseId] = plan;
+      await persist();
+      return json({ plan, stats, daysLeft: days });
     }
 
     /* ---- 阅读进度 ---- */

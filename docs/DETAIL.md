@@ -8,10 +8,10 @@
 
 - **课程管理**：新建、切换、删除课程；每门课程拥有独立的资料、对话与知识卡。
 - **多格式资料**：上传 PDF / DOCX / PPTX / TXT / Markdown（上传时校验文件类型与 80 MB 上限）。
-- **统一解析**：非 PDF 资料通过 [MarkItDown](https://github.com/microsoft/markitdown) 自动转换成 Markdown 保存；PPTX 会保留「幻灯片 N」标题，便于引用。
+- **统一解析**：非 PDF 资料由插件在本机直接抽取文字（DOCX / PPTX 读取 OOXML，TXT / Markdown 直接解码），不再依赖 MarkItDown；PPTX 会保留「幻灯片 N」标题，便于引用。
 - **阅读与记录**：
   - PDF 保持原始版式，支持翻页、页码跳转、缩放与适合宽度；
-  - DOCX / PPTX / TXT / MD 使用 Markdown 视图，并支持**直接编辑、文末追加、保存**（改的是解析副本，不动原文件）；
+  - DOCX / PPTX / TXT / MD 使用文本视图，并支持**直接编辑、文末追加、保存**（改的是抽取出的文本副本，不动原文件）；
   - 选中文字可「解释 / 总结 / 高亮 / 下划线 / 笔记 / 存卡 / 提问」，笔记抽屉集中管理高亮、批注、便利贴；
   - AI 回答可「存为知识卡」或「存为笔记」。
 - **AI 讲解三档模式**：
@@ -25,41 +25,37 @@
   - 右栏「掌握」面板按课程汇总：共几张、待复习几张、薄弱几张。
 - **AI 出题判分**：卡片「测一测」→ AI 基于这张卡出一道考理解的题 → 你用自己的话回答 → AI 判 0–3 分，给出结论、错因和下一步建议，并自动更新掌握度；也可以不用 AI，直接自评。
 - **间隔复习**：完全不会 → 立刻回到待复习；有印象 → 明天；基本会/很熟 → 间隔递增（简化 SM-2）。「开始复习」从待复习 + 薄弱里依次抽卡。
-- **持久化**：课程、资料、阅读进度、对话、笔记、知识卡与答题记录都保存在本机。
+- **学习计划**：进入课程时若还没有计划，右栏会提示「花 30 秒定一个」：填考试日期、每天能投入多久、想达到什么程度、当前状态与顾虑，AI 给出 2–5 个递进阶段（先框架 → 精读成讲稿 → 补易混 → 闭卷自测），右栏常驻「今日：读 N 页 / 新卡 N 张 / 复习 N 张」。阶段策略由 AI 给，每天的数字按真实剩余页数与到期卡计算，不由模型编造。
+- **持久化**：课程、资料、阅读进度、对话、笔记、知识卡、答题记录与学习计划都保存在本机。
 
 ## 使用方式
 
 1. 打开「学习工作台」，点击课程栏的 **+** 新建课程。
-2. 点击资料栏的上传按钮，选择文件。非 PDF 会在上传时自动转成 Markdown。
-3. 中间阅读：选中文字可提问、高亮、写笔记，或直接「存卡」。
-4. 右栏「讲解」里提问；右上角带数字的小图标切到「掌握」。
-5. 在「掌握」里点「测一测」或「开始复习」，回答后看 AI 判分与错因，卡片状态会自动变化。
+2. 点击资料栏的上传按钮，选择文件。非 PDF 会在上传时直接抽取纯文本，不需要 Python 环境。
+3. 进入课程后，右侧顶部如果显示「还没有学习计划」，点一下填目标与节奏，AI 会给出阶段安排与今日任务；之后随时点这条可以重设。
+4. 中间阅读：选中文字可提问、高亮、写笔记，或直接「存卡」。
+5. 右栏「讲解」里提问；右上角带数字的小图标切到「掌握」。
+6. 在「掌握」里点「测一测」或「开始复习」，回答后看 AI 判分与错因，卡片状态会自动变化。
 
-## 环境依赖（仅非 PDF 需要）
+## 环境依赖
 
-PDF 阅读与 AI 对话只需要 Harness 本身；DOCX / PPTX / TXT / MD 的转换需要 Python 与 MarkItDown：
-
-```powershell
-python -m pip install "markitdown[pdf,docx,pptx]"
-```
-
-插件会依次尝试：环境变量 `DSH_LW_PYTHON` 指定的 Python、Harness 自带的运行时 Python（`~/.dsh/dsh-runtimes/.../python.exe`）、`python` / `py`。转换失败时上传会直接报错并提示安装命令。
+PDF 阅读、AI 对话与所有非 PDF 文本抽取都只需要 Harness 本身，不再需要 Python / MarkItDown。DOCX / PPTX 的解析逻辑在插件内的 `lib/doc-text.js` 中，纯 JavaScript 实现，朋友安装插件后即可直接上传。
 
 ## 分享给朋友
 
-1. 把整个 `learning-workbench-plugin` 目录打包（可排除 `node_modules`、`src`、`scripts/smoke-*.mjs` 等开发文件，但必须保留 `index.js`、`client.js`、`assets/`、`scripts/markitdown_cli.py`、`locale/`、`docs/`、`icon.svg`、`cordis.patch.yml`、`package.json`）。
+1. 把整个 `learning-workbench-plugin` 目录打包（可排除 `node_modules`、`src`、`scripts/smoke-*.mjs` 等开发文件，但必须保留 `index.js`、`client.js`、`lib/`、`assets/`、`locale/`、`docs/`、`icon.svg`、`cordis.patch.yml`、`package.json`）。
 2. 朋友在 Harness 的 **Plugins** 页面选择 **Add plugin** → 本地目录，选中解压后的插件目录（含 `package.json` 的那一层）。
 3. 安装后刷新页面，左侧栏会出现「学习工作台」。
-4. 如果朋友也要传 DOCX/PPTX，先安装 Python 依赖（见上一节）；只读 PDF 不需要。
+4. DOCX / PPTX / TXT / Markdown 都可以直接上传，不需要安装 Python 或 MarkItDown。
 
 ## 数据位置
 
 本机配置目录下的 `learning-workbench/`：
 
-- `state.json`：课程、资料元数据、对话、阅读进度、笔记、知识卡与答题记录
+- `state.json`：课程、资料元数据、对话、阅读进度、笔记、知识卡、答题记录与学习计划
 - `docs/<id>.<ext>`：上传的原始文件
 - `texts/<id>.json`：PDF 提取的页面文本
-- `markdowns/<id>.md`：MarkItDown 转换的 Markdown（可以直接编辑）
+- `markdowns/<id>.md`：非 PDF 抽取出的纯文本副本（可以直接编辑；历史数据里的 Markdown 也放在这里）
 
 删除插件不会自动清理这些文件。
 
@@ -68,6 +64,6 @@ python -m pip install "markitdown[pdf,docx,pptx]"
 - 检索是关键词检索（非向量检索）；「整本资料」是当前最可靠的跨章节方案。
 - 复习调度是简化的 SM-2，不是完整的 FSRS。
 - 扫描版 PDF 没有文字层，无法建立文本索引，AI 会明确说明资料不足。
-- MarkItDown 只保留内容，不保留 PPT/Word 的原始排版；需要原版式时请用 PDF。
+- 非 PDF 资料只抽取文字内容，不保留 Office 原始排版；需要原版式时请用 PDF。
 - PDF 渲染失败时，阅读区提供「打开原始 PDF」兜底。
 - 所有数据在单个 `state.json` 里：资料和知识卡非常多时会变慢，后续可换 SQLite。
