@@ -1547,7 +1547,7 @@ function ChatPanel(props) {
   const {
     messages, streaming, streamText, chatError, doc, page, model,
     quote, onClearQuote, onSend, onStop, onClearChat, onQuick, onOpenKeyHelp,
-    onSaveAnswer, onSaveCard,
+    onSaveAnswer, onSaveCard, onJumpPage,
     width, onResizeStart, collapsed, onToggle, mode, onModeChange, scope, onScopeChange,
     tab, onTabChange, dueCount,
   } = props;
@@ -1665,11 +1665,32 @@ function ChatPanel(props) {
               h("div", { className: "lwb-bubble" }, message.content),
             );
           }
+          const citedPages = (() => {
+            const found = String(message.content || "").match(/第\s*(\d+)\s*页/g) || [];
+            const unique = new Set();
+            for (const token of found) {
+              const number = Number(String(token).replace(/\D/g, ""));
+              if (Number.isFinite(number) && number >= 1) unique.add(number);
+            }
+            return [...unique].slice(0, 5);
+          })();
+          const jumpable = doc && doc.format === "pdf" && citedPages.length > 0;
           return h("div", { key: message.id, className: "lwb-msg lwb-msg-assistant" },
             h("div", { className: "lwb-assistant-mark" }, h(IconSpark, { size: 12 })),
             h("div", { className: "lwb-answer" },
               h(Markdown, { text: message.content }),
               message.interrupted ? h("p", { className: "lwb-tiny" }, "（此回答被中断，内容可能不完整）") : null,
+              jumpable
+                ? h("div", { className: "lwb-cite-row" },
+                  h("span", { className: "lwb-tiny" }, "跳回原文："),
+                  citedPages.map((number) => h("button", {
+                    key: number,
+                    className: "lwb-cite-btn",
+                    title: "翻到第 " + number + " 页",
+                    onClick: () => onJumpPage(number),
+                  }, "第 " + number + " 页")),
+                )
+                : null,
               String(message.content || "").trim().length > 24
                 ? h("div", { className: "lwb-answer-actions" },
                   h("button", {
@@ -2943,6 +2964,10 @@ function WorkbenchPage() {
             onQuick: quick,
             onSaveAnswer: saveAnswer,
             onSaveCard: saveCardAnswer,
+            onJumpPage: (number) => {
+              if (!doc || doc.format !== "pdf") return;
+              setPage(clamp(Number(number) || 1, 1, Math.max(1, doc.pageCount || 9999)));
+            },
             mode,
             onModeChange: setMode,
             scope,
@@ -3177,6 +3202,9 @@ const CSS = `
 .lwb-jump-flash{animation:lwb-flash 1.8s ease-out}
 @keyframes lwb-flash{0%{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 28%,transparent)}100%{background:transparent}}
 .lwb-selection-bar{max-width:min(94%,560px);overflow-x:auto;overflow-y:hidden}
+.lwb-cite-row{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:4px}
+.lwb-cite-btn{appearance:none;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-brand-primary);font-size:10.5px;padding:1px 7px;border-radius:999px;cursor:pointer}
+.lwb-cite-btn:hover{background:var(--dsw-alias-bg-layer-2)}
 
 /* 掌握情况 / 知识卡 */
 .lwb-card-filters{flex:none;display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:7px 10px;border-bottom:1px solid var(--dsw-alias-border-l1)}
