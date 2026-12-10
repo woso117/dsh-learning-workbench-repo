@@ -2288,6 +2288,19 @@ function WorkbenchPage() {
     setQuiz(null);
   }, [courseId, loadCards]);
 
+  /* 每天第一次打开时提醒到期的卡片 */
+  React.useEffect(() => {
+    if (!cardSummary.due) return;
+    try {
+      const today = new Date().toISOString().slice(0, 10);
+      if (localStorage.getItem("alw.reviewNotified") === today) return;
+      localStorage.setItem("alw.reviewNotified", today);
+    } catch {
+      return;
+    }
+    notify("今天有 " + cardSummary.due + " 张卡该复习了：右栏「掌握」→「开始复习」");
+  }, [cardSummary.due, notify]);
+
   async function createCard(payload) {
     if (!courseId) {
       notify("先选一门课程，知识卡会按课程归档。");
