@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="学习工作台">
+  <rect width="64" height="64" rx="15" fill="#eef1ea"/>
+  <path d="M14 18.5c0-2.2 1.8-4 4-4h20v30H18c-2.2 0-4 1.8-4 4v-30z" fill="#ffffff" stroke="#5d7a66" stroke-width="2.2" stroke-linejoin="round"/>
+  <path d="M14 48.5c0-2.2 1.8-4 4-4h24" fill="none" stroke="#5d7a66" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M22 22h12M22 28h12M22 34h8" stroke="#9cb3a3" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M46 14l1.9 5.1L53 21l-5.1 1.9L46 28l-1.9-5.1L39 21l5.1-1.9L46 14z" fill="#c9a063"/>
+</svg>

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Learning workbench",
+    "description": "Manage course material inside Harness: read PDFs as-is, convert DOCX/PPTX/TXT/Markdown to Markdown, select text to ask the AI tutor, and keep your reading position and conversations.",
+    "detail": "docs/DETAIL.md"
+  }
+}

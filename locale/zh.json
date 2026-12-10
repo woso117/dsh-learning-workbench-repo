@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "学习工作台",
+    "description": "在 Harness 里管理课程资料：PDF 原样阅读，DOCX/PPTX/TXT/Markdown 自动转成 Markdown 阅读，选中文字直接向 AI 助教提问，并记住阅读位置与对话。",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,3 @@
+- insert:
+    - id: learning-workbench
+      name: '@local/learning-workbench'

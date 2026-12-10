@@ -1,0 +1,45 @@
+{
+  "name": "@local/learning-workbench",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "AI 学习工作台：管理课程资料，PDF 原样阅读，DOCX/PPTX/TXT/MD 自动转 Markdown，选中文字向 AI 助教提问。",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "assets",
+    "scripts/markitdown_cli.py",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-theme",
+        "@deepseek-ai/dsh-client-ui-renderer"
+      ]
+    }
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "jsdom": "26.1.0",
+    "pdfjs-dist": "4.10.38"
+  }
+}
