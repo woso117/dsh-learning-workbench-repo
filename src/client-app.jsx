@@ -61,6 +61,79 @@ function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
+/* ---------------- 自选配色 ---------------- */
+
+const DEFAULT_ACCENT = "#16a34a";
+const THEME_PRESETS = [
+  { name: "纯绿", value: "#16a34a" },
+  { name: "嫩绿", value: "#22c55e" },
+  { name: "森林", value: "#15803d" },
+  { name: "青绿", value: "#0d9488" },
+  { name: "海蓝", value: "#2563eb" },
+  { name: "靛紫", value: "#6d28d9" },
+  { name: "暖橙", value: "#ea580c" },
+  { name: "玫红", value: "#db2777" },
+  { name: "石墨", value: "#475569" },
+];
+
+function normalizeHex(value) {
+  let text = String(value || "").trim();
+  if (!text) return null;
+  if (!text.startsWith("#")) text = "#" + text;
+  if (/^#[0-9a-f]{3}$/i.test(text)) {
+    text = "#" + text.slice(1).split("").map((character) => character + character).join("");
+  }
+  return /^#[0-9a-f]{6}$/i.test(text) ? text.toLowerCase() : null;
+}
+
+function hexToHsl(hex) {
+  const clean = normalizeHex(hex) || DEFAULT_ACCENT;
+  const red = parseInt(clean.slice(1, 3), 16) / 255;
+  const green = parseInt(clean.slice(3, 5), 16) / 255;
+  const blue = parseInt(clean.slice(5, 7), 16) / 255;
+  const max = Math.max(red, green, blue);
+  const min = Math.min(red, green, blue);
+  const lightness = (max + min) / 2;
+  let hue = 0;
+  let saturation = 0;
+  if (max !== min) {
+    const delta = max - min;
+    saturation = lightness > 0.5 ? delta / (2 - max - min) : delta / (max + min);
+    if (max === red) hue = (green - blue) / delta + (green < blue ? 6 : 0);
+    else if (max === green) hue = (blue - red) / delta + 2;
+    else hue = (red - green) / delta + 4;
+    hue *= 60;
+  }
+  return { h: hue, s: saturation * 100, l: lightness * 100 };
+}
+
+function hslToHex(h, s, l) {
+  const hue = ((h % 360) + 360) % 360;
+  const saturation = clamp(s, 0, 100) / 100;
+  const lightness = clamp(l, 0, 100) / 100;
+  const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
+  const x = chroma * (1 - Math.abs(((hue / 60) % 2) - 1));
+  const m = lightness - chroma / 2;
+  let red = 0;
+  let green = 0;
+  let blue = 0;
+  if (hue < 60) { red = chroma; green = x; }
+  else if (hue < 120) { red = x; green = chroma; }
+  else if (hue < 180) { green = chroma; blue = x; }
+  else if (hue < 240) { green = x; blue = chroma; }
+  else if (hue < 300) { red = x; blue = chroma; }
+  else { red = chroma; blue = x; }
+  const toHex = (value) => Math.round((value + m) * 255).toString(16).padStart(2, "0");
+  return "#" + toHex(red) + toHex(green) + toHex(blue);
+}
+
+function themeFromColor(value) {
+  const accent = normalizeHex(value) || DEFAULT_ACCENT;
+  const hsl = hexToHsl(accent);
+  const accent2 = hslToHex((hsl.h + 22) % 360, Math.min(92, hsl.s + 6), Math.min(70, Math.max(38, hsl.l + 10)));
+  return { accent, accent2, accent3: "#f59e0b" };
+}
+
 function sumPages(items) {
   return items.map((item) => Number(item) || 0).join(" + ");
 }
@@ -529,6 +602,98 @@ function IconCheck(props) {
   return h("svg", { width: 14, height: 14, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.9, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, h("path", { d: "M5 13l4 4L19 7" }));
 }
 
+function IconTarget(props) {
+  const size = props.size || 15;
+  return h("svg", { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
+    h("circle", { cx: 12, cy: 12, r: 8 }),
+    h("circle", { cx: 12, cy: 12, r: 4.2 }),
+    h("circle", { cx: 12, cy: 12, r: 1, fill: "currentColor", stroke: "none" }),
+  );
+}
+
+/* ---------------- 配色选择器 ---------------- */
+
+function ThemePicker(props) {
+  const { accent, onChange } = props;
+  const [open, setOpen] = React.useState(false);
+  const [text, setText] = React.useState(accent);
+  const ref = React.useRef(null);
+
+  React.useEffect(() => {
+    setText(accent);
+  }, [accent]);
+
+  React.useEffect(() => {
+    if (!open) return undefined;
+    const close = (event) => {
+      if (ref.current && !ref.current.contains(event.target)) setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [open]);
+
+  function apply(value) {
+    const next = normalizeHex(value);
+    if (!next) return;
+    onChange(next);
+    setText(next);
+  }
+
+  const theme = themeFromColor(accent);
+
+  return h("div", { className: "lwb-theme", ref },
+    h("button", {
+      className: "lwb-theme-btn",
+      title: "自选配色",
+      onClick: () => setOpen((value) => !value),
+    },
+      h("span", {
+        className: "lwb-theme-dot",
+        style: { background: "linear-gradient(135deg," + theme.accent + "," + theme.accent2 + ")" },
+      }),
+      h("span", null, "配色"),
+    ),
+    open ? h("div", { className: "lwb-theme-pop" },
+      h("div", { className: "lwb-theme-pop-head" },
+        h("span", { className: "lwb-caption" }, "自选配色"),
+        h("button", { className: "lwb-mini-btn", onClick: () => apply(DEFAULT_ACCENT) }, "恢复默认"),
+      ),
+      h("div", { className: "lwb-theme-grid" },
+        THEME_PRESETS.map((preset) => h("button", {
+          key: preset.value,
+          type: "button",
+          title: preset.name,
+          className: "lwb-theme-swatch" + (accent === preset.value ? " is-active" : ""),
+          style: { background: preset.value },
+          onClick: () => apply(preset.value),
+        })),
+      ),
+      h("div", { className: "lwb-theme-custom" },
+        h("input", {
+          className: "lwb-theme-color",
+          type: "color",
+          value: theme.accent,
+          title: "自定义颜色",
+          onChange: (event) => apply(event.target.value),
+        }),
+        h("input", {
+          className: "lwb-input lwb-theme-hex",
+          value: text,
+          maxLength: 7,
+          spellCheck: false,
+          placeholder: "#16a34a",
+          onChange: (event) => {
+            setText(event.target.value);
+            const next = normalizeHex(event.target.value);
+            if (next) onChange(next);
+          },
+        }),
+      ),
+      h("p", { className: "lwb-tiny" }, "颜色保存在本机；换课程或下次打开仍然生效。"),
+    ) : null,
+  );
+}
+
 function IconClose(props) {
   return h("svg", { width: 13, height: 13, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.9, strokeLinecap: "round", "aria-hidden": true }, h("path", { d: "M6 6l12 12M18 6L6 18" }));
 }
@@ -589,6 +754,7 @@ function Sidebar(props) {
   const {
     courses, documents, courseId, docId, onPickCourse, onCreateCourse, onDeleteCourse,
     onPickDoc, onUpload, onDeleteDoc, uploads, collapsed, onToggle, width, onResizeStart,
+    planCard,
   } = props;
   const [adding, setAdding] = React.useState(false);
   const [name, setName] = React.useState("");
@@ -668,6 +834,8 @@ function Sidebar(props) {
         );
       }),
     ),
+
+    planCard || null,
 
     h("div", { className: "lwb-docs-head" },
       h("span", { className: "lwb-caption" }, activeCourse ? "资料 · " + activeCourse.name : "资料"),
@@ -1665,7 +1833,7 @@ function ChatPanel(props) {
     quote, onClearQuote, onSend, onStop, onClearChat, onQuick, onOpenKeyHelp,
     onSaveAnswer, onSaveCard, onJumpPage,
     width, onResizeStart, collapsed, onToggle, mode, onModeChange, scope, onScopeChange,
-    tab, onTabChange, dueCount, planStrip,
+    tab, onTabChange, dueCount,
   } = props;
 
   const [draft, setDraft] = React.useState("");
@@ -1738,8 +1906,6 @@ function ChatPanel(props) {
         h("button", { className: "lwb-icon-btn", title: "收起 AI 助教", onClick: onToggle }, h(IconRight)),
       ),
     ),
-
-    planStrip || null,
 
     h("div", {
       ref: scrollRef,
@@ -2237,6 +2403,26 @@ const PLAN_STATUS_OPTIONS = [
 
 const PLAN_MINUTES = [15, 30, 60, 90];
 
+function localDateKey(value = new Date()) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  return date.getFullYear() + "-" + String(date.getMonth() + 1).padStart(2, "0") + "-" + String(date.getDate()).padStart(2, "0");
+}
+
+function planReports(plan) {
+  if (!plan || !Array.isArray(plan.reports)) return [];
+  return [...plan.reports].filter((report) => report && report.date).sort((left, right) => left.date.localeCompare(right.date));
+}
+
+function reportForToday(plan) {
+  const today = localDateKey();
+  return planReports(plan).filter((report) => report.date === today).slice(-1)[0] || null;
+}
+
+function latestReport(plan) {
+  return planReports(plan).slice(-1)[0] || null;
+}
+
 /* 今日任务：页数按剩余页与剩余天数算，新卡按每天时间算，复习取到期卡 */
 function planToday(plan, stats, documents, courseId) {
   const daysLeft = plan && plan.examDate
@@ -2254,7 +2440,7 @@ function planToday(plan, stats, documents, courseId) {
 }
 
 function PlanModal(props) {
-  const { open, plan, stats, documents, courseId, onClose, onGenerate, busy } = props;
+  const { open, plan, stats, today, documents, courseId, onClose, onGenerate, onSave, onEndDay, busy, reportBusy } = props;
   const [form, setForm] = React.useState({
     examDate: "",
     dailyMinutes: 30,
@@ -2262,9 +2448,13 @@ function PlanModal(props) {
     status: "fresh",
     concern: "",
   });
+  const [editing, setEditing] = React.useState(false);
+  const [focusText, setFocusText] = React.useState("");
+  const [includeFocus, setIncludeFocus] = React.useState(false);
 
   React.useEffect(() => {
     if (!open) return;
+    setEditing(false);
     setForm({
       examDate: (plan && plan.examDate) || "",
       dailyMinutes: (plan && plan.dailyMinutes) || 30,
@@ -2272,12 +2462,187 @@ function PlanModal(props) {
       status: (plan && plan.status) || "fresh",
       concern: (plan && plan.concern) || "",
     });
+    setFocusText((plan && Array.isArray(plan.focusPoints) ? plan.focusPoints : []).join("\n"));
+    setIncludeFocus(Boolean(plan && plan.reviewIncludeFocus));
   }, [open, plan]);
 
   if (!open) return null;
 
-  const today = planToday(plan, stats, documents, courseId);
+  const suggestion = planToday(plan, stats, documents, courseId);
   const hasPlan = Boolean(plan && plan.stages && plan.stages.length);
+  const reports = planReports(plan);
+  const todayReport = reportForToday(plan);
+  const shownReport = todayReport || latestReport(plan);
+  const live = today || {
+    pagesToday: 0,
+    cardsReviewed: 0,
+    cardsCreated: 0,
+    questions: 0,
+    notes: 0,
+    annotations: 0,
+    due: (stats && stats.due) || 0,
+    weak: (stats && stats.weak) || 0,
+  };
+  const todayKey = localDateKey();
+
+  function planPayload() {
+    const focusPoints = focusText
+      .split(/\r?\n/)
+      .map((point) => point.trim())
+      .filter(Boolean)
+      .slice(0, 20);
+    return { ...form, focusPoints, reviewIncludeFocus: includeFocus };
+  }
+
+  async function submitPlan(mode) {
+    if (busy) return;
+    const payload = planPayload();
+    const result = mode === "regenerate"
+      ? await onGenerate(payload)
+      : await onSave(payload);
+    if (result !== false) setEditing(false);
+  }
+
+  function planForm() {
+    return h(Fragment, null,
+      h("div", { className: "lwb-form-row" },
+        h("span", { className: "lwb-caption" }, "考试日期（可暂不确定）"),
+        h("div", { className: "lwb-row" },
+          h("input", {
+            className: "lwb-input",
+            type: "date",
+            value: form.examDate || "",
+            onChange: (event) => setForm((prev) => ({ ...prev, examDate: event.target.value })),
+            style: { maxWidth: 180 },
+          }),
+          h("button", { className: "lwb-mini-btn", onClick: () => setForm((prev) => ({ ...prev, examDate: "" })) }, "暂不确定"),
+        ),
+      ),
+
+      h("div", { className: "lwb-form-row" },
+        h("span", { className: "lwb-caption" }, "每天给这门课投入"),
+        h("div", { className: "lwb-chip-row" },
+          PLAN_MINUTES.map((minutes) => h("button", {
+            key: minutes,
+            className: "lwb-mode" + (form.dailyMinutes === minutes ? " is-active" : ""),
+            onClick: () => setForm((prev) => ({ ...prev, dailyMinutes: minutes })),
+          }, minutes + " 分钟")),
+        ),
+        h("div", { className: "lwb-row lwb-plan-minutes" },
+          h("span", { className: "lwb-tiny" }, "自定义"),
+          h("input", {
+            className: "lwb-input lwb-minutes-input",
+            type: "number",
+            min: 5,
+            max: 240,
+            step: 5,
+            value: form.dailyMinutes,
+            onChange: (event) => setForm((prev) => ({
+              ...prev,
+              dailyMinutes: clamp(Number(event.target.value) || 5, 5, 240),
+            })),
+          }),
+          h("span", { className: "lwb-tiny" }, "分钟"),
+        ),
+      ),
+
+      h("div", { className: "lwb-form-row" },
+        h("span", { className: "lwb-caption" }, "想达到什么程度"),
+        h("div", { className: "lwb-chip-row" },
+          PLAN_LEVEL_OPTIONS.map((item) => h("button", {
+            key: item.value,
+            className: "lwb-mode" + (form.level === item.value ? " is-active" : ""),
+            onClick: () => setForm((prev) => ({ ...prev, level: item.value })),
+          }, item.label)),
+        ),
+      ),
+
+      h("div", { className: "lwb-form-row" },
+        h("span", { className: "lwb-caption" }, "现在的状态"),
+        h("div", { className: "lwb-chip-row" },
+          PLAN_STATUS_OPTIONS.map((item) => h("button", {
+            key: item.value,
+            className: "lwb-mode" + (form.status === item.value ? " is-active" : ""),
+            onClick: () => setForm((prev) => ({ ...prev, status: item.value })),
+          }, item.label)),
+        ),
+      ),
+
+      h("div", { className: "lwb-form-row" },
+        h("span", { className: "lwb-caption" }, "最担心什么（可选）"),
+        h("textarea", {
+          className: "lwb-textarea lwb-plan-concern",
+          rows: 2,
+          maxLength: 400,
+          placeholder: "比如：概念太多记不住 / 计算题总错 / 老师强调的部分没听懂",
+          value: form.concern,
+          onChange: (event) => setForm((prev) => ({ ...prev, concern: event.target.value })),
+        }),
+      ),
+
+      h("div", { className: "lwb-form-row" },
+        h("span", { className: "lwb-caption" }, "重点 / 不会的点（每行一个，最多 20 行）"),
+        h("textarea", {
+          className: "lwb-textarea lwb-plan-focus-input",
+          rows: 4,
+          maxLength: 1600,
+          placeholder: "比如：\n机会成本的定义\n边际效用递减\n计算题先写公式",
+          value: focusText,
+          onChange: (event) => setFocusText(event.target.value),
+        }),
+        h("label", { className: "lwb-check-row" },
+          h("input", {
+            type: "checkbox",
+            checked: includeFocus,
+            onChange: (event) => setIncludeFocus(event.target.checked),
+          }),
+          h("span", null, "复习时带上这些重点（每日建议和测一测优先覆盖）"),
+        ),
+      ),
+    );
+  }
+
+  function reportBlock(report) {
+    if (!report) return null;
+    return h("div", { className: "lwb-report" },
+      h("div", { className: "lwb-report-head" },
+        h("span", { className: "lwb-report-title" }, h(IconSpark, { size: 14 }), " ",
+          report.date === todayKey ? "今日学习建议" : "最近建议 · " + report.date),
+        h("span", { className: "lwb-report-tag" + (report.generatedBy === "fallback" ? " is-fallback" : "") },
+          report.generatedBy === "fallback" ? "通用建议" : "AI 生成"),
+      ),
+      h("div", { className: "lwb-report-block" },
+        h("span", { className: "lwb-report-label" }, "学习建议"),
+        h("p", { className: "lwb-report-text" }, report.advice),
+      ),
+      h("div", { className: "lwb-report-block" },
+        h("span", { className: "lwb-report-label" }, "明天做什么"),
+        h("div", { className: "lwb-report-tasks" },
+          (report.tomorrow || []).map((task, index) => h("div", { key: index, className: "lwb-report-task" },
+            h("div", { className: "lwb-report-task-head" },
+              h("span", { className: "lwb-report-task-no" }, String(index + 1)),
+              h("span", { className: "lwb-report-task-title" }, task.title),
+              h("span", { className: "lwb-report-minutes" }, "约 " + task.minutes + " 分钟"),
+            ),
+            h("div", { className: "lwb-report-task-detail" }, task.detail),
+          )),
+        ),
+      ),
+      (report.focus || []).length > 0 ? h("div", { className: "lwb-report-focus" },
+        h("span", { className: "lwb-report-label" }, "重点"),
+        h("div", { className: "lwb-row lwb-plan-meta" },
+          report.focus.map((item, index) => h("span", { key: index, className: "lwb-pill lwb-focus-pill" }, item)),
+        ),
+      ) : null,
+      h("div", { className: "lwb-report-actions" },
+        h("button", {
+          className: "lwb-btn lwb-btn-outline",
+          disabled: reportBusy,
+          onClick: () => onEndDay({ force: true }),
+        }, reportBusy ? "AI 正在生成…" : "重新生成今日建议"),
+      ),
+    );
+  }
 
   return h("div", { className: "lwb-modal-mask" },
     h("div", { className: "lwb-modal" },
@@ -2285,105 +2650,104 @@ function PlanModal(props) {
         h("div", null,
           h("div", { className: "lwb-chat-name" }, hasPlan ? "学习计划" : "先定个计划，再开始学"),
           h("div", { className: "lwb-tiny" }, hasPlan
-            ? "目标与节奏可以随时重设，阶段由 AI 给策略、任务量按真实进度算"
-            : "花 30 秒告诉我目标和节奏，AI 会给出可执行的阶段安排"),
+            ? "AI 每天结合剩余天数、掌握度和当天记录，直接给出学习建议和明日任务"
+            : "花 30 秒告诉我目标和节奏，AI 会给出阶段安排和第一天的起步建议"),
         ),
         h("button", { className: "lwb-icon-btn", title: "关闭", onClick: onClose }, h(IconClose)),
       ),
 
       hasPlan
-        ? h(Fragment, null,
-          plan.note ? h("p", { className: "lwb-plan-note" }, plan.note) : null,
-          h("div", { className: "lwb-plan-meta" },
-            h("span", { className: "lwb-pill" }, plan.examDate ? (today.daysLeft === null ? "考试日期已设" : "距考试 " + today.daysLeft + " 天") : "未设考试日期"),
-            h("span", { className: "lwb-pill" }, "每天 " + plan.dailyMinutes + " 分钟"),
-            h("span", { className: "lwb-pill" }, "目标：" + ((PLAN_LEVEL_OPTIONS.find((item) => item.value === plan.level) || {}).label || "弄懂概念")),
-            plan.generatedBy === "fallback" ? h("span", { className: "lwb-tiny" }, "（模型不可用，按通用节奏生成）") : null,
-          ),
-          h("div", { className: "lwb-plan-today" },
-            h("span", { className: "lwb-caption" }, "今天建议"),
-            h("div", { className: "lwb-plan-tasks" },
-              h("span", null, today.pagesToday ? "读 " + today.pagesToday + " 页" : "资料已读完"),
-              h("span", null, "存 " + today.newCards + " 张新卡"),
-              h("span", null, "复习 " + today.reviewDue + " 张到期卡"),
+        ? editing
+          ? h(Fragment, null,
+            h("p", { className: "lwb-tiny" }, "调整后会保存到这份计划。改了目标或重点，也可以顺手重新生成阶段；今日建议可在保存后点「重新生成今日建议」。"),
+            planForm(),
+            h("div", { className: "lwb-row lwb-modal-actions" },
+              h("button", { className: "lwb-btn lwb-btn-outline", disabled: busy, onClick: () => setEditing(false) }, "取消"),
+              h("button", { className: "lwb-btn lwb-btn-outline", disabled: busy, onClick: () => submitPlan("regenerate") },
+                busy ? "处理中…" : "保存并重新生成阶段"),
+              h("button", { className: "lwb-btn lwb-btn-primary", disabled: busy, onClick: () => submitPlan("save") },
+                busy ? "保存中…" : "保存调整"),
             ),
-          ),
-          h("div", { className: "lwb-plan-stages" },
-            plan.stages.map((stage, index) => h("div", { key: index, className: "lwb-plan-stage" },
-              h("span", { className: "lwb-plan-stage-no" }, String(index + 1)),
-              h("div", null,
-                h("div", { className: "lwb-plan-stage-title" }, stage.title),
-                h("div", { className: "lwb-plan-stage-text" }, stage.principle),
+          )
+          : h(Fragment, null,
+            plan.note ? h("p", { className: "lwb-plan-note" }, plan.note) : null,
+            h("div", { className: "lwb-plan-meta" },
+              h("span", { className: "lwb-pill lwb-exam-pill" }, plan.examDate ? (suggestion.daysLeft === null ? "考试日期已设" : "距考试 " + suggestion.daysLeft + " 天") : "未设考试日期"),
+              h("span", { className: "lwb-pill" }, "每天 " + plan.dailyMinutes + " 分钟"),
+              h("span", { className: "lwb-pill" }, "目标：" + ((PLAN_LEVEL_OPTIONS.find((item) => item.value === plan.level) || {}).label || "弄懂概念")),
+              plan.generatedBy === "fallback" ? h("span", { className: "lwb-tiny" }, "（模型不可用，按通用节奏生成）") : null,
+            ),
+
+            (plan.focusPoints || []).length > 0
+              ? h("div", { className: "lwb-plan-focus" },
+                h("div", { className: "lwb-plan-focus-head" },
+                  h("span", { className: "lwb-caption" }, "重点 / 不会的点"),
+                  plan.reviewIncludeFocus ? h("span", { className: "lwb-pill lwb-focus-pill" }, "复习会带上") : null,
+                ),
+                h("div", { className: "lwb-row lwb-plan-meta" },
+                  plan.focusPoints.map((point, index) => h("span", { key: index, className: "lwb-pill lwb-focus-pill" }, point)),
+                ),
+              )
+              : null,
+
+            h("div", { className: "lwb-plan-today" },
+              h("div", { className: "lwb-plan-today-head" },
+                h("span", { className: "lwb-caption" }, "今天的学习"),
+                h("span", { className: "lwb-plan-status" + (todayReport ? " is-done" : "") },
+                  todayReport ? h(Fragment, null, h(IconCheck, { size: 11 }), " 已生成建议") : "结束学习后生成建议"),
               ),
-            )),
-          ),
-          h("div", { className: "lwb-row lwb-modal-actions" },
-            h("button", { className: "lwb-btn lwb-btn-outline", onClick: () => onGenerate(form) }, "重新生成"),
-            h("button", { className: "lwb-btn lwb-btn-primary", onClick: onClose }, "开始学习"),
-          ),
-        )
+              h("div", { className: "lwb-plan-stats" },
+                h("div", { className: "lwb-plan-stat" }, h("b", null, String(live.pagesToday || 0)), h("span", null, "页阅读")),
+                h("div", { className: "lwb-plan-stat" }, h("b", null, String(live.cardsReviewed || 0)), h("span", null, "张复习")),
+                h("div", { className: "lwb-plan-stat" }, h("b", null, String(live.cardsCreated || 0)), h("span", null, "张新卡")),
+                h("div", { className: "lwb-plan-stat" }, h("b", null, String(live.questions || 0)), h("span", null, "次提问")),
+              ),
+              h("div", { className: "lwb-plan-tasks" },
+                h("span", null, suggestion.pagesToday ? "建议读 " + suggestion.pagesToday + " 页" : "资料已读完"),
+                h("span", null, "存 " + suggestion.newCards + " 张新卡"),
+                h("span", null, "复习 " + suggestion.reviewDue + " 张到期卡"),
+              ),
+            ),
+
+            shownReport
+              ? reportBlock(shownReport)
+              : h("div", { className: "lwb-report lwb-report-empty" },
+                h("div", { className: "lwb-report-head" },
+                  h("span", { className: "lwb-report-title" }, h(IconSpark, { size: 14 }), " 每日学习建议"),
+                  h("span", { className: "lwb-report-tag" }, "待生成"),
+                ),
+                h("p", { className: "lwb-report-text" },
+                  reports.length === 0
+                    ? "计划刚开始。点下面的按钮，AI 会直接告诉你今天先学什么、怎么起步，以及明天从哪继续。"
+                    : "今天还没生成建议。学完今天的内容后点下面按钮，AI 会直接给出学习建议和明日任务。"),
+                h("div", { className: "lwb-report-actions" },
+                  h("button", {
+                    className: "lwb-btn lwb-btn-primary",
+                    disabled: reportBusy,
+                    onClick: () => onEndDay({ mode: reports.length === 0 ? "start" : "" }),
+                  }, reportBusy ? "AI 正在整理…" : reports.length === 0 ? "生成第一天建议" : "结束今天学习，生成建议"),
+                ),
+              ),
+
+            h("div", { className: "lwb-plan-stages" },
+              h("span", { className: "lwb-caption" }, "阶段推进"),
+              plan.stages.map((stage, index) => h("div", { key: index, className: "lwb-plan-stage" },
+                h("span", { className: "lwb-plan-stage-no" }, String(index + 1)),
+                h("div", null,
+                  h("div", { className: "lwb-plan-stage-title" }, stage.title),
+                  h("div", { className: "lwb-plan-stage-text" }, stage.principle),
+                ),
+              )),
+            ),
+            h("div", { className: "lwb-row lwb-modal-actions" },
+              h("button", { className: "lwb-btn lwb-btn-outline", onClick: () => setEditing(true), disabled: busy }, h(IconEdit, { size: 13 }), " 调整计划"),
+              h("button", { className: "lwb-btn lwb-btn-primary", onClick: onClose }, "开始学习"),
+            ),
+          )
         : h(Fragment, null,
-          h("div", { className: "lwb-form-row" },
-            h("span", { className: "lwb-caption" }, "考试日期（可暂不确定）"),
-            h("div", { className: "lwb-row" },
-              h("input", {
-                className: "lwb-input",
-                type: "date",
-                value: form.examDate || "",
-                onChange: (event) => setForm((prev) => ({ ...prev, examDate: event.target.value })),
-                style: { maxWidth: 180 },
-              }),
-              h("button", { className: "lwb-mini-btn", onClick: () => setForm((prev) => ({ ...prev, examDate: "" })) }, "暂不确定"),
-            ),
-          ),
-
-          h("div", { className: "lwb-form-row" },
-            h("span", { className: "lwb-caption" }, "每天能投入"),
-            h("div", { className: "lwb-chip-row" },
-              PLAN_MINUTES.map((minutes) => h("button", {
-                key: minutes,
-                className: "lwb-mode" + (form.dailyMinutes === minutes ? " is-active" : ""),
-                onClick: () => setForm((prev) => ({ ...prev, dailyMinutes: minutes })),
-              }, minutes + " 分钟")),
-            ),
-          ),
-
-          h("div", { className: "lwb-form-row" },
-            h("span", { className: "lwb-caption" }, "想达到什么程度"),
-            h("div", { className: "lwb-chip-row" },
-              PLAN_LEVEL_OPTIONS.map((item) => h("button", {
-                key: item.value,
-                className: "lwb-mode" + (form.level === item.value ? " is-active" : ""),
-                onClick: () => setForm((prev) => ({ ...prev, level: item.value })),
-              }, item.label)),
-            ),
-          ),
-
-          h("div", { className: "lwb-form-row" },
-            h("span", { className: "lwb-caption" }, "现在的状态"),
-            h("div", { className: "lwb-chip-row" },
-              PLAN_STATUS_OPTIONS.map((item) => h("button", {
-                key: item.value,
-                className: "lwb-mode" + (form.status === item.value ? " is-active" : ""),
-                onClick: () => setForm((prev) => ({ ...prev, status: item.value })),
-              }, item.label)),
-            ),
-          ),
-
-          h("div", { className: "lwb-form-row" },
-            h("span", { className: "lwb-caption" }, "最担心什么（可选）"),
-            h("textarea", {
-              className: "lwb-textarea lwb-plan-concern",
-              rows: 2,
-              maxLength: 400,
-              placeholder: "比如：概念太多记不住 / 计算题总错 / 老师强调的部分没听懂",
-              value: form.concern,
-              onChange: (event) => setForm((prev) => ({ ...prev, concern: event.target.value })),
-            }),
-          ),
-
+          planForm(),
           h("div", { className: "lwb-row lwb-modal-actions" },
-            h("button", { className: "lwb-btn lwb-btn-primary", disabled: busy, onClick: () => onGenerate(form) },
+            h("button", { className: "lwb-btn lwb-btn-primary", disabled: busy, onClick: () => submitPlan("regenerate") },
               busy ? "正在生成计划…" : "生成我的计划"),
           ),
         ),
@@ -2396,6 +2760,14 @@ function PlanModal(props) {
 function WorkbenchPage() {
   const [phase, setPhase] = React.useState("loading");
   const [bootError, setBootError] = React.useState(null);
+  const [accent, setAccent] = React.useState(() => {
+    try {
+      return normalizeHex(localStorage.getItem("alw.accent")) || DEFAULT_ACCENT;
+    } catch {
+      return DEFAULT_ACCENT;
+    }
+  });
+  const theme = React.useMemo(() => themeFromColor(accent), [accent]);
   const [courses, setCourses] = React.useState([]);
   const [documents, setDocuments] = React.useState([]);
   const [courseId, setCourseId] = React.useState(null);
@@ -2428,6 +2800,7 @@ function WorkbenchPage() {
   const [planInfo, setPlanInfo] = React.useState(null);
   const [planOpen, setPlanOpen] = React.useState(false);
   const [planBusy, setPlanBusy] = React.useState(false);
+  const [reportBusy, setReportBusy] = React.useState(false);
   const [scope, setScope] = React.useState(() => {
     try {
       return localStorage.getItem("alw.scope") === "document" ? "document" : "page";
@@ -2547,6 +2920,14 @@ function WorkbenchPage() {
     }
   }, [mode, scope, tab]);
 
+  React.useEffect(() => {
+    try {
+      localStorage.setItem("alw.accent", accent);
+    } catch {
+      /* ignore */
+    }
+  }, [accent]);
+
   const loadAnnotations = React.useCallback(async (nextDocId) => {
     if (!nextDocId) {
       setAnnotations([]);
@@ -2620,22 +3001,76 @@ function WorkbenchPage() {
     setPlanOpen(false);
   }, [courseId, loadPlan]);
 
+  async function openPlan() {
+    if (courseId) await loadPlan(courseId);
+    setPlanOpen(true);
+  }
+
   async function generatePlan(form) {
-    if (!courseId || planBusy) return;
+    if (!courseId || planBusy) return false;
     setPlanBusy(true);
+    let autoStart = false;
+    let ok = false;
     try {
       const data = await request("plan/generate", {
         method: "POST",
         body: JSON.stringify({ courseId, ...form }),
       });
       setPlanInfo(data);
+      autoStart = !(Array.isArray(data.plan.reports) && data.plan.reports.length > 0);
       notify(data.plan && data.plan.generatedBy === "fallback"
         ? "模型暂时不可用，已按通用节奏生成一份计划。"
-        : "计划已生成，可以开始学了。");
+        : autoStart ? "计划已生成，AI 正在给第一天建议…" : "计划已重新生成。");
+      ok = true;
     } catch (error) {
       notify("生成计划失败：" + error.message);
     } finally {
       setPlanBusy(false);
+    }
+    if (autoStart) generateDailyReport({ mode: "start" });
+    return ok;
+  }
+
+  async function savePlan(form) {
+    if (!courseId || planBusy) return false;
+    setPlanBusy(true);
+    try {
+      const data = await request("plan", {
+        method: "PUT",
+        body: JSON.stringify({ courseId, ...form }),
+      });
+      setPlanInfo(data);
+      notify("学习计划已更新。");
+      return true;
+    } catch (error) {
+      notify("保存计划失败：" + error.message);
+      return false;
+    } finally {
+      setPlanBusy(false);
+    }
+  }
+
+  async function generateDailyReport(options = {}) {
+    if (!courseId || reportBusy) return;
+    setReportBusy(true);
+    try {
+      const data = await request("plan/report", {
+        method: "POST",
+        body: JSON.stringify({
+          courseId,
+          force: Boolean(options.force),
+          mode: options.mode || "",
+        }),
+      });
+      setPlanInfo(data);
+      setPlanOpen(true);
+      notify(data.report && data.report.generatedBy === "fallback"
+        ? "学习建议已生成（模型不可用，按通用建议）。"
+        : "学习建议和明日任务已生成。");
+    } catch (error) {
+      notify("生成学习建议失败：" + error.message);
+    } finally {
+      setReportBusy(false);
     }
   }
 
@@ -3172,19 +3607,58 @@ function WorkbenchPage() {
 
   const planActive = Boolean(planInfo && planInfo.plan && Array.isArray(planInfo.plan.stages) && planInfo.plan.stages.length);
   const planTodayData = planActive ? planToday(planInfo.plan, planInfo.stats, documents, courseId) : null;
-  const planStrip = courseId
-    ? h("button", {
-      className: "lwb-plan-strip" + (planActive ? "" : " is-empty"),
-      title: planActive ? "查看学习计划与今日任务" : "制定学习计划",
-      onClick: () => setPlanOpen(true),
+  const todayReport = planActive ? reportForToday(planInfo.plan) : null;
+  const lastReport = planActive ? latestReport(planInfo.plan) : null;
+  const planCard = courseId
+    ? h("div", {
+      className: "lwb-plan-card" + (planActive ? "" : " is-empty"),
+      role: "button",
+      tabIndex: 0,
+      title: planActive ? "查看学习计划、今日建议与明日任务" : "制定学习计划",
+      onClick: () => openPlan(),
+      onKeyDown: (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          openPlan();
+        }
+      },
     },
-      h(IconNote, { size: 12 }),
-      h("span", { className: "lwb-ellipsis" },
-        planActive
-          ? (planTodayData.daysLeft ? "距考 " + planTodayData.daysLeft + " 天 · " : "") +
-            "今日：读 " + planTodayData.pagesToday + " 页 / 新卡 " + planTodayData.newCards + " / 复习 " + planTodayData.reviewDue
-          : "还没有学习计划 · 点这里花 30 秒定一个",
+      h("div", { className: "lwb-plan-card-top" },
+        h("span", { className: "lwb-plan-card-icon" }, h(IconTarget, { size: 15 })),
+        h("span", { className: "lwb-plan-card-title" }, planActive ? "学习计划" : "制定学习计划"),
+        h("span", { className: "lwb-plan-card-badge" },
+          planActive ? (planTodayData.daysLeft ? "距考 " + planTodayData.daysLeft + " 天" : "进行中") : "30 秒"),
       ),
+      h("div", { className: "lwb-plan-card-body" },
+        planActive
+          ? h(Fragment, null,
+            h("div", { className: "lwb-plan-card-line" },
+              "今日建议：读 " + planTodayData.pagesToday + " 页 · 复习 " + planTodayData.reviewDue + " 张"),
+            h("div", { className: "lwb-plan-card-sub" },
+              todayReport
+                ? "今日建议已生成 · 点开看明日任务"
+                : lastReport
+                  ? "最近建议 " + lastReport.date + " · 今天还没生成"
+                  : "学完点“生成今日建议”，AI 直接给建议和明日任务"),
+          )
+          : "设好考试日期和目标，AI 每天直接给你学习建议和明日任务。",
+      ),
+      planActive
+        ? h("div", { className: "lwb-plan-card-foot" },
+          h("span", { className: "lwb-plan-card-hint" }, todayReport ? "已生成建议" : "结束学习后点这里"),
+          h("button", {
+            className: "lwb-plan-card-cta",
+            disabled: reportBusy,
+            onClick: (event) => {
+              event.stopPropagation();
+              generateDailyReport({ mode: lastReport ? "" : "start" });
+            },
+          }, reportBusy ? "生成中…" : todayReport ? "重新建议" : "生成今日建议"),
+        )
+        : h("div", { className: "lwb-plan-card-foot" },
+          h("span", { className: "lwb-plan-card-hint" }, "目标 · 倒计时 · 每日任务"),
+          h("span", { className: "lwb-plan-card-cta" }, "去设置 →"),
+        ),
     )
     : null;
 
@@ -3201,7 +3675,14 @@ function WorkbenchPage() {
     );
   }
 
-  return h("div", { className: "lwb-page" },
+  return h("div", {
+    className: "lwb-page",
+    style: {
+      "--lwb-accent": theme.accent,
+      "--lwb-accent-2": theme.accent2,
+      "--lwb-accent-3": theme.accent3,
+    },
+  },
     h("style", null, CSS),
     h("header", { className: "lwb-header" },
       h("div", { className: "lwb-brand" },
@@ -3212,7 +3693,8 @@ function WorkbenchPage() {
         ),
       ),
       h("div", { className: "lwb-header-meta" },
-        doc ? h("span", { className: "lwb-tiny lwb-ellipsis", title: doc.name }, "《" + doc.name + "》 · " + (doc.format !== "pdf" ? "Markdown" : "第 " + page + " 页")) : null,
+        doc ? h("span", { className: "lwb-tiny lwb-ellipsis", title: doc.name }, "《" + doc.name + "》 · " + (doc.format !== "pdf" ? "文本" : "第 " + page + " 页")) : null,
+        h(ThemePicker, { accent, onChange: setAccent }),
         h("span", { className: "lwb-pill" }, h("span", { className: "lwb-dot" }), "AI 就绪"),
       ),
     ),
@@ -3227,6 +3709,7 @@ function WorkbenchPage() {
         onUpload: uploadFiles,
         onDeleteDoc: deleteDoc,
         uploads,
+        planCard,
         collapsed: leftCollapsed,
         onToggle: () => setLeftCollapsed((value) => !value),
         width: leftWidth,
@@ -3323,7 +3806,6 @@ function WorkbenchPage() {
             tab,
             onTabChange: setTab,
             dueCount: cardSummary.due,
-            planStrip,
             onOpenKeyHelp: () => notify("模型由 Harness 的默认模型设置提供，请在 Harness 设置的 Models 中选择可用模型。"),
             width: rightWidth,
             onResizeStart: startResize("right"),
@@ -3336,11 +3818,15 @@ function WorkbenchPage() {
       open: planOpen,
       plan: planInfo ? planInfo.plan : null,
       stats: planInfo ? planInfo.stats : null,
+      today: planInfo ? planInfo.today : null,
       documents,
       courseId,
       busy: planBusy,
+      reportBusy,
       onClose: () => setPlanOpen(false),
       onGenerate: generatePlan,
+      onSave: savePlan,
+      onEndDay: generateDailyReport,
     }),
 
     toast ? h("div", { className: "lwb-toast" }, toast) : null,
@@ -3351,19 +3837,32 @@ function WorkbenchPage() {
 
 const CSS = `
 .lwb-page *{box-sizing:border-box}
-.lwb-page{position:relative;width:100%;height:100%;display:flex;flex-direction:column;overflow:hidden;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:14px;line-height:1.6;font-family:var(--dsw-font-sans,inherit)}
+.lwb-page{--lwb-accent:#16a34a;--lwb-accent-2:#0d9488;--lwb-accent-3:#f59e0b;--dsw-alias-brand-primary:var(--lwb-accent);position:relative;width:100%;height:100%;display:flex;flex-direction:column;overflow:hidden;background:linear-gradient(180deg,color-mix(in srgb,var(--lwb-accent) 6%,var(--dsw-alias-bg-base)) 0,var(--dsw-alias-bg-base) 220px);color:var(--dsw-alias-label-primary);font-size:14px;line-height:1.6;font-family:var(--dsw-font-sans,inherit)}
 .lwb-center{align-items:center;justify-content:center;gap:10px;text-align:center;padding:24px}
-.lwb-header{flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;height:48px;padding:0 16px;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}
+.lwb-header{flex:none;display:flex;align-items:center;justify-content:space-between;gap:16px;height:48px;padding:0 16px;border-bottom:1px solid color-mix(in srgb,var(--lwb-accent) 18%,var(--dsw-alias-border-l1));background:linear-gradient(180deg,color-mix(in srgb,var(--lwb-accent) 7%,var(--dsw-alias-bg-layer-1)),var(--dsw-alias-bg-layer-1))}
 .lwb-brand{display:flex;align-items:center;gap:8px;min-width:0}
-.lwb-brand-mark{width:26px;height:26px;display:flex;align-items:center;justify-content:center;border-radius:8px;background:var(--dsw-alias-brand-primary);color:var(--dsw-alias-bg-base);flex:none}
+.lwb-brand-mark{width:26px;height:26px;display:flex;align-items:center;justify-content:center;border-radius:8px;background:linear-gradient(135deg,var(--lwb-accent),var(--lwb-accent-2));color:#fff;flex:none;box-shadow:0 2px 8px color-mix(in srgb,var(--lwb-accent) 35%,transparent)}
 .lwb-brand-name{font-size:13.5px;font-weight:600;line-height:1.2}
 .lwb-header-meta{display:flex;align-items:center;gap:12px;min-width:0}
+.lwb-theme{position:relative;flex:none}
+.lwb-theme-btn{appearance:none;display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:11px;cursor:pointer;white-space:nowrap}
+.lwb-theme-btn:hover{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
+.lwb-theme-dot{width:12px;height:12px;border-radius:999px;flex:none;box-shadow:inset 0 0 0 1px rgba(255,255,255,.35)}
+.lwb-theme-pop{position:absolute;right:0;top:32px;z-index:90;width:238px;padding:11px;border-radius:12px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);box-shadow:0 14px 34px rgba(0,0,0,.24);display:flex;flex-direction:column;gap:9px}
+.lwb-theme-pop-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.lwb-theme-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:6px}
+.lwb-theme-swatch{appearance:none;width:100%;aspect-ratio:1;border-radius:8px;border:2px solid transparent;cursor:pointer;padding:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.25)}
+.lwb-theme-swatch:hover{transform:translateY(-1px)}
+.lwb-theme-swatch.is-active{border-color:var(--dsw-alias-label-primary);outline:2px solid var(--lwb-accent);outline-offset:1px}
+.lwb-theme-custom{display:flex;align-items:center;gap:6px}
+.lwb-theme-color{appearance:none;width:42px;height:32px;padding:2px;border:1px solid var(--dsw-alias-border-l2);border-radius:7px;background:var(--dsw-alias-bg-base);cursor:pointer;flex:none}
+.lwb-theme-hex{height:32px;flex:1;min-width:0;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px}
 .lwb-tiny{font-size:11px;color:var(--dsw-alias-label-secondary);line-height:1.4}
 .lwb-pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 10px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
 .lwb-dot{width:6px;height:6px;border-radius:999px;background:var(--dsw-alias-state-success-primary)}
 .lwb-body{flex:1;min-height:0;display:flex;overflow:hidden}
 
-.lwb-side{flex:none;display:flex;flex-direction:column;min-width:0;border-right:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);position:relative}
+.lwb-side{flex:none;display:flex;flex-direction:column;min-width:0;border-right:1px solid color-mix(in srgb,var(--lwb-accent) 12%,var(--dsw-alias-border-l1));background:linear-gradient(180deg,color-mix(in srgb,var(--lwb-accent) 4%,var(--dsw-alias-bg-layer-1)) 0,var(--dsw-alias-bg-layer-1) 240px);position:relative}
 .lwb-side-collapsed{width:44px;align-items:center;padding-top:12px}
 .lwb-side-head{display:flex;align-items:center;justify-content:space-between;padding:10px 10px 4px}
 .lwb-caption{font-size:11px;letter-spacing:.06em;font-weight:600;color:var(--dsw-alias-label-secondary)}
@@ -3380,15 +3879,39 @@ const CSS = `
 .lwb-btn{appearance:none;display:inline-flex;align-items:center;justify-content:center;gap:5px;height:28px;padding:0 10px;border-radius:7px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-primary);font-size:12px;cursor:pointer;white-space:nowrap}
 .lwb-btn:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2)}
 .lwb-btn:disabled{opacity:.45;cursor:not-allowed}
-.lwb-btn-primary{background:var(--dsw-alias-brand-primary);color:var(--dsw-alias-bg-base);border-color:var(--dsw-alias-brand-primary)}
-.lwb-btn-primary:hover:not(:disabled){filter:brightness(1.05);background:var(--dsw-alias-brand-primary)}
+.lwb-btn-primary{background:linear-gradient(135deg,var(--lwb-accent),color-mix(in srgb,var(--lwb-accent) 62%,var(--lwb-accent-2)));color:#fff;border-color:transparent;box-shadow:0 2px 8px color-mix(in srgb,var(--lwb-accent) 24%,transparent)}
+.lwb-btn-primary:hover:not(:disabled){filter:brightness(1.06);background:linear-gradient(135deg,var(--lwb-accent),color-mix(in srgb,var(--lwb-accent) 55%,var(--lwb-accent-2)))}
 .lwb-btn-outline{border-color:var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1)}
 .lwb-error-text{margin:6px 0 0;font-size:11.5px;color:var(--dsw-alias-state-error-primary);line-height:1.5}
 .lwb-hint{margin:0;font-size:12px;color:var(--dsw-alias-label-secondary);line-height:1.6}
 .lwb-course-list{max-height:34%;overflow:auto;padding:2px 8px 4px}
+.lwb-plan-card{position:relative;flex:none;margin:6px 8px 8px;padding:10px 11px 9px;border-radius:13px;cursor:pointer;overflow:hidden;color:#fff;background:linear-gradient(135deg,color-mix(in srgb,var(--lwb-accent) 72%,#0b1220) 0%,var(--lwb-accent) 46%,var(--lwb-accent-2) 100%);box-shadow:0 6px 18px color-mix(in srgb,var(--lwb-accent) 26%,transparent);transition:transform .14s ease,box-shadow .14s ease}
+.lwb-plan-card::after{content:"";position:absolute;right:-28px;top:-34px;width:92px;height:92px;border-radius:999px;background:rgba(255,255,255,.14);pointer-events:none}
+.lwb-plan-card:hover{transform:translateY(-1px);box-shadow:0 9px 22px color-mix(in srgb,var(--lwb-accent) 34%,transparent)}
+.lwb-plan-card.is-empty{color:var(--dsw-alias-label-primary);background:linear-gradient(135deg,color-mix(in srgb,var(--lwb-accent) 13%,var(--dsw-alias-bg-layer-1)),color-mix(in srgb,var(--lwb-accent-2) 12%,var(--dsw-alias-bg-layer-1)));border:1px dashed color-mix(in srgb,var(--lwb-accent) 42%,transparent);box-shadow:none}
+.lwb-plan-card.is-empty::after{background:color-mix(in srgb,var(--lwb-accent) 10%,transparent)}
+.lwb-plan-card-top{display:flex;align-items:center;gap:6px;position:relative;z-index:1}
+.lwb-plan-card-icon{width:22px;height:22px;border-radius:7px;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.18);flex:none}
+.lwb-plan-card.is-empty .lwb-plan-card-icon{background:color-mix(in srgb,var(--lwb-accent) 14%,transparent);color:var(--lwb-accent)}
+.lwb-plan-card-title{font-size:12.5px;font-weight:700;letter-spacing:.02em;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lwb-plan-card-badge{flex:none;font-size:9.5px;padding:2px 6px;border-radius:999px;background:rgba(255,255,255,.2);color:#fff;white-space:nowrap}
+.lwb-plan-card.is-empty .lwb-plan-card-badge{background:color-mix(in srgb,var(--lwb-accent) 14%,transparent);color:var(--lwb-accent)}
+.lwb-plan-card-body{position:relative;z-index:1;margin-top:7px;font-size:10.5px;line-height:1.5;opacity:.92}
+.lwb-plan-card.is-empty .lwb-plan-card-body{color:var(--dsw-alias-label-secondary);opacity:1}
+.lwb-plan-card-line{font-size:11px;font-weight:600;letter-spacing:.01em}
+.lwb-plan-card-sub{margin-top:3px;font-size:10px;opacity:.76;line-height:1.5}
+.lwb-plan-card.is-empty .lwb-plan-card-sub{opacity:1;color:var(--dsw-alias-label-secondary)}
+.lwb-plan-card-foot{position:relative;z-index:1;display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:8px;padding-top:7px;border-top:1px solid rgba(255,255,255,.18)}
+.lwb-plan-card.is-empty .lwb-plan-card-foot{border-top-color:color-mix(in srgb,var(--lwb-accent) 16%,transparent)}
+.lwb-plan-card-hint{font-size:9.5px;opacity:.72;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lwb-plan-card.is-empty .lwb-plan-card-hint{color:var(--dsw-alias-label-secondary);opacity:1}
+.lwb-plan-card-cta{appearance:none;border:0;border-radius:999px;padding:3px 8px;font-size:9.5px;font-weight:600;background:rgba(255,255,255,.9);color:var(--lwb-accent);cursor:pointer;white-space:nowrap}
+.lwb-plan-card-cta:hover:not(:disabled){background:#fff}
+.lwb-plan-card-cta:disabled{opacity:.55;cursor:not-allowed}
+.lwb-plan-card.is-empty .lwb-plan-card-cta{background:linear-gradient(135deg,var(--lwb-accent),var(--lwb-accent-2));color:#fff;border:0}
 .lwb-course{display:flex;align-items:center;gap:8px;padding:6px 6px;border-radius:8px;cursor:pointer;margin-bottom:2px}
 .lwb-course:hover{background:var(--dsw-alias-bg-layer-2)}
-.lwb-course.is-active{background:var(--dsw-alias-bg-layer-2)}
+.lwb-course.is-active{background:color-mix(in srgb,var(--lwb-accent) 9%,transparent);box-shadow:inset 2px 0 0 var(--lwb-accent)}
 .lwb-course-bar{width:3px;height:24px;border-radius:999px;flex:none}
 .lwb-course-text{min-width:0;flex:1}
 .lwb-course-name{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -3398,7 +3921,7 @@ const CSS = `
 .lwb-doc-list{flex:1;min-height:0;overflow:auto;padding:2px 8px 10px}
 .lwb-doc{display:flex;align-items:flex-start;gap:7px;padding:6px;border-radius:8px;cursor:pointer;color:var(--dsw-alias-label-secondary);margin-bottom:2px}
 .lwb-doc:hover{background:var(--dsw-alias-bg-layer-2)}
-.lwb-doc.is-active{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}
+.lwb-doc.is-active{background:color-mix(in srgb,var(--lwb-accent) 9%,transparent);color:var(--dsw-alias-label-primary);box-shadow:inset 2px 0 0 color-mix(in srgb,var(--lwb-accent) 75%,transparent)}
 .lwb-doc-text{min-width:0;flex:1}
 .lwb-doc-name{font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .lwb-doc.is-active .lwb-doc-name{font-weight:600;color:var(--dsw-alias-label-primary)}
@@ -3456,7 +3979,7 @@ const CSS = `
 .lwb-quick-btn:hover{border-color:var(--dsw-alias-brand-primary)}
 .lwb-messages{display:flex;flex-direction:column;gap:12px}
 .lwb-msg-user{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
-.lwb-bubble{max-width:92%;border-radius:14px 14px 4px 14px;background:var(--dsw-alias-brand-primary);color:var(--dsw-alias-bg-base);padding:7px 11px;font-size:13px;line-height:1.65;white-space:pre-wrap;word-break:break-word}
+.lwb-bubble{max-width:92%;border-radius:14px 14px 4px 14px;background:linear-gradient(135deg,var(--lwb-accent),color-mix(in srgb,var(--lwb-accent) 55%,var(--lwb-accent-2)));color:#fff;padding:7px 11px;font-size:13px;line-height:1.65;white-space:pre-wrap;word-break:break-word;box-shadow:0 2px 8px color-mix(in srgb,var(--lwb-accent) 18%,transparent)}
 .lwb-quote{border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);border-radius:8px;padding:5px 8px;max-width:92%;font-size:11.5px;color:var(--dsw-alias-label-secondary);display:flex;flex-direction:column;gap:2px}
 .lwb-quote-text{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;word-break:break-word}
 .lwb-msg-assistant{display:flex;gap:7px}
@@ -3567,10 +4090,6 @@ const CSS = `
 .lwb-cite-btn:hover{background:var(--dsw-alias-bg-layer-2)}
 
 /* 学习计划 */
-.lwb-plan-strip{display:flex;align-items:center;gap:5px;width:100%;flex:none;padding:5px 10px;border:0;border-bottom:1px solid var(--dsw-alias-border-l1);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 7%,transparent);color:var(--dsw-alias-label-primary);font-size:10.5px;cursor:pointer;text-align:left}
-.lwb-plan-strip:hover{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 12%,transparent)}
-.lwb-plan-strip.is-empty{color:var(--dsw-alias-label-secondary);background:transparent}
-.lwb-plan-strip.is-empty:hover{background:var(--dsw-alias-bg-layer-2)}
 .lwb-modal-mask{position:fixed;inset:0;z-index:80;background:rgba(0,0,0,.34);display:flex;align-items:center;justify-content:center;padding:24px}
 .lwb-modal{width:min(560px,100%);max-height:86vh;overflow:auto;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l2);border-radius:14px;box-shadow:0 20px 50px rgba(0,0,0,.28);padding:16px;display:flex;flex-direction:column;gap:10px}
 .lwb-modal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
@@ -3578,7 +4097,14 @@ const CSS = `
 .lwb-form-row{display:flex;flex-direction:column;gap:5px}
 .lwb-chip-row{display:flex;gap:4px;flex-wrap:wrap}
 .lwb-plan-concern{min-height:48px;max-height:96px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;padding:6px 8px}
-.lwb-plan-note{margin:0;font-size:12.5px;line-height:1.7;color:var(--dsw-alias-label-primary);border-left:2px solid var(--dsw-alias-brand-primary);padding-left:8px}
+.lwb-plan-note{margin:0;font-size:12.5px;line-height:1.7;color:var(--dsw-alias-label-primary);border-left:2px solid var(--lwb-accent);padding-left:8px}
+.lwb-plan-focus{display:flex;flex-direction:column;gap:5px;padding:8px 10px;border-radius:10px;border:1px dashed color-mix(in srgb,var(--lwb-accent) 28%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--lwb-accent) 4%,transparent)}
+.lwb-plan-focus-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.lwb-plan-focus .lwb-pill{white-space:normal;height:auto;line-height:1.35;padding:3px 8px}
+.lwb-check-row{display:flex;align-items:flex-start;gap:6px;font-size:11.5px;line-height:1.55;color:var(--dsw-alias-label-secondary);cursor:pointer}
+.lwb-check-row input{margin:2px 0 0;accent-color:var(--lwb-accent);flex:none}
+.lwb-plan-minutes{margin-top:2px}
+.lwb-minutes-input{width:76px;height:28px;flex:none;padding:0 7px}
 .lwb-plan-meta{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .lwb-plan-today{border:1px solid var(--dsw-alias-border-l1);border-radius:9px;padding:7px 9px;display:flex;flex-direction:column;gap:4px}
 .lwb-plan-tasks{display:flex;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--dsw-alias-label-primary)}
@@ -3587,6 +4113,35 @@ const CSS = `
 .lwb-plan-stage-no{flex:none;width:18px;height:18px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-brand-primary);font-size:10.5px;display:flex;align-items:center;justify-content:center;margin-top:1px}
 .lwb-plan-stage-title{font-size:12.5px;font-weight:600}
 .lwb-plan-stage-text{font-size:12px;line-height:1.65;color:var(--dsw-alias-label-secondary)}
+.lwb-plan-today{border:1px solid color-mix(in srgb,var(--lwb-accent) 18%,var(--dsw-alias-border-l1));border-radius:12px;background:linear-gradient(135deg,color-mix(in srgb,var(--lwb-accent) 7%,var(--dsw-alias-bg-layer-1)),color-mix(in srgb,var(--lwb-accent-2) 5%,var(--dsw-alias-bg-layer-1)));padding:10px 11px;display:flex;flex-direction:column;gap:7px}
+.lwb-plan-today-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.lwb-plan-status{font-size:10px;color:var(--dsw-alias-label-secondary);display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
+.lwb-plan-status.is-done{color:#0f9f6e}
+.lwb-plan-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.lwb-plan-stat{display:flex;flex-direction:column;align-items:center;gap:0;padding:6px 4px;border-radius:8px;background:color-mix(in srgb,var(--dsw-alias-bg-base) 72%,transparent);border:1px solid color-mix(in srgb,var(--lwb-accent) 10%,transparent)}
+.lwb-plan-stat b{font-size:17px;line-height:1.15;color:var(--lwb-accent);font-weight:700}
+.lwb-plan-stat span{font-size:9.5px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.lwb-report{position:relative;overflow:hidden;border:1px solid color-mix(in srgb,var(--lwb-accent) 16%,var(--dsw-alias-border-l1));border-radius:13px;background:var(--dsw-alias-bg-layer-1);padding:12px 12px 10px;display:flex;flex-direction:column;gap:9px;box-shadow:0 4px 14px color-mix(in srgb,var(--lwb-accent) 8%,transparent)}
+.lwb-report::before{content:"";position:absolute;inset:0 0 auto;height:3px;background:linear-gradient(90deg,var(--lwb-accent),var(--lwb-accent-2),var(--lwb-accent-3))}
+.lwb-report-empty{background:linear-gradient(135deg,color-mix(in srgb,var(--lwb-accent) 6%,var(--dsw-alias-bg-layer-1)),color-mix(in srgb,var(--lwb-accent-2) 5%,var(--dsw-alias-bg-layer-1)))}
+.lwb-report-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px}
+.lwb-report-title{display:inline-flex;align-items:center;gap:4px;font-size:12.5px;font-weight:700;color:var(--dsw-alias-label-primary)}
+.lwb-report-tag{font-size:9.5px;padding:2px 7px;border-radius:999px;background:color-mix(in srgb,var(--lwb-accent) 11%,transparent);color:var(--lwb-accent);white-space:nowrap}
+.lwb-report-tag.is-fallback{background:color-mix(in srgb,var(--lwb-accent-3) 14%,transparent);color:#a16207}
+.lwb-report-block{display:flex;flex-direction:column;gap:3px}
+.lwb-report-label{font-size:9.5px;letter-spacing:.08em;font-weight:700;color:var(--lwb-accent);text-transform:uppercase}
+.lwb-report-text{margin:0;font-size:12px;line-height:1.68;color:var(--dsw-alias-label-primary);white-space:pre-wrap}
+.lwb-report-tasks{display:flex;flex-direction:column;gap:6px}
+.lwb-report-task{border-left:2px solid color-mix(in srgb,var(--lwb-accent) 45%,transparent);padding:2px 0 2px 8px}
+.lwb-report-task-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.lwb-report-task-no{width:15px;height:15px;border-radius:999px;background:linear-gradient(135deg,var(--lwb-accent),var(--lwb-accent-2));color:#fff;font-size:9px;display:inline-flex;align-items:center;justify-content:center;flex:none}
+.lwb-report-task-title{font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.lwb-report-minutes{margin-left:auto;font-size:9.5px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.lwb-report-task-detail{font-size:11.5px;line-height:1.6;color:var(--dsw-alias-label-secondary);margin-top:2px}
+.lwb-report-focus{display:flex;flex-direction:column;gap:4px}
+.lwb-focus-pill{background:color-mix(in srgb,var(--lwb-accent) 7%,transparent);border-color:color-mix(in srgb,var(--lwb-accent) 18%,transparent)}
+.lwb-report-actions{display:flex;justify-content:flex-end;margin-top:1px}
+.lwb-plan-actions{display:flex;justify-content:space-between;gap:8px;align-items:center}
 
 /* 掌握情况 / 知识卡 */
 .lwb-card-filters{flex:none;display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:7px 10px;border-bottom:1px solid var(--dsw-alias-border-l1)}

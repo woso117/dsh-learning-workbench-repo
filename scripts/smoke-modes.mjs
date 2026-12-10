@@ -40,7 +40,9 @@ const ctx = {
             ? '{"score":2,"verdict":"基本正确","reason":"定义说对了，但没说明适用条件","advice":"补一句适用条件，并举一个身边的例子"}'
             : system.includes("出题助教")
               ? "请用你自己的话解释这张卡片的核心概念，并举一个你身边的例子。"
-              : system.includes("学习计划教练")
+              : system.includes("每日学习建议教练")
+                ? '{"advice":"明天先清到期卡，再推进资料，最后闭卷复述。","tomorrow":[{"title":"清到期卡","detail":"复习 1 张到期卡，答错就写错因。","minutes":15},{"title":"推进资料","detail":"读《手写笔记.md》下一节，存 2 张卡。","minutes":20}],"focus":["机会成本"]}'
+                : system.includes("学习计划教练")
                 ? planReply === "good"
                   ? '{"note":"先把框架搭起来，再逐步补薄弱。","stages":[{"title":"搭框架","principle":"通读章节，每节存 1-2 张卡。"},{"title":"精读补卡","principle":"逐节精读，用自己的话写卡。"},{"title":"回忆自测","principle":"合上资料逐张测，答不出的立刻补。"}]}'
                   : "抱歉，我暂时无法给出结构化计划。"
@@ -275,7 +277,7 @@ planReply = "bad";
 const fallbackPlan = await jsonFetch("/learning-workbench/plan/generate", {
   method: "POST",
   headers: { "content-type": "application/json" },
-  body: JSON.stringify({ courseId, examDate, dailyMinutes: 30, level: "concept", status: "seen", concern: "概念太多" }),
+  body: JSON.stringify({ courseId, examDate, dailyMinutes: 30, level: "concept", status: "seen", concern: "概念太多", focusPoints: ["机会成本定义"], reviewIncludeFocus: true }),
 });
 check("模型返回非 JSON 时用兜底阶段", fallbackPlan.status === 200 && fallbackPlan.data.plan.generatedBy === "fallback" && fallbackPlan.data.plan.stages.length >= 2, fallbackPlan.data.plan);
 check("记录考试天数与每日时间", fallbackPlan.data.plan.dailyMinutes === 30 && fallbackPlan.data.daysLeft >= 19, { daysLeft: fallbackPlan.data.daysLeft, minutes: fallbackPlan.data.plan.dailyMinutes });
@@ -284,11 +286,12 @@ planReply = "good";
 const aiPlan = await jsonFetch("/learning-workbench/plan/generate", {
   method: "POST",
   headers: { "content-type": "application/json" },
-  body: JSON.stringify({ courseId, examDate, dailyMinutes: 60, level: "teach", status: "forgetful", concern: "公式总记混" }),
+  body: JSON.stringify({ courseId, examDate, dailyMinutes: 60, level: "teach", status: "forgetful", concern: "公式总记混", focusPoints: ["机会成本", "边际效用递减"], reviewIncludeFocus: true }),
 });
 check("模型可用时采用 AI 阶段", aiPlan.status === 200 && aiPlan.data.plan.generatedBy === "ai" && aiPlan.data.plan.stages.length === 3, aiPlan.data.plan);
 check("阶段含标题与说明", Boolean(aiPlan.data.plan.stages[0].title) && Boolean(aiPlan.data.plan.stages[0].principle), aiPlan.data.plan.stages[0]);
 check("AI 总览已保存", String(aiPlan.data.plan.note).includes("框架"), aiPlan.data.plan.note);
+check("重点与复习开关已保存", aiPlan.data.plan.focusPoints.length === 2 && aiPlan.data.plan.reviewIncludeFocus === true, { focusPoints: aiPlan.data.plan.focusPoints, reviewIncludeFocus: aiPlan.data.plan.reviewIncludeFocus });
 
 const readPlan = await jsonFetch("/learning-workbench/plan?courseId=" + encodeURIComponent(courseId));
 check("读回计划与统计", readPlan.status === 200 && readPlan.data.plan.dailyMinutes === 60 && readPlan.data.stats.documents >= 2, readPlan.data.stats);
@@ -296,10 +299,46 @@ check("读回计划与统计", readPlan.status === 200 && readPlan.data.plan.dai
 const updatedPlan = await jsonFetch("/learning-workbench/plan", {
   method: "PUT",
   headers: { "content-type": "application/json" },
-  body: JSON.stringify({ courseId, examDate: null, dailyMinutes: 15, level: "pass", status: "fresh", concern: "" }),
+  body: JSON.stringify({ courseId, examDate: null, dailyMinutes: 15, level: "pass", status: "fresh", concern: "", focusPoints: ["边际效用递减"], reviewIncludeFocus: false }),
 });
 check("改计划保留阶段", updatedPlan.status === 200 && updatedPlan.data.plan.dailyMinutes === 15 && updatedPlan.data.plan.stages.length === 3, updatedPlan.data.plan);
 check("清空考试日期", updatedPlan.data.plan.examDate === null && updatedPlan.data.daysLeft === null, updatedPlan.data);
+check("调整重点与复习开关", updatedPlan.data.plan.focusPoints.length === 1 && updatedPlan.data.plan.focusPoints[0] === "边际效用递减" && updatedPlan.data.plan.reviewIncludeFocus === false, updatedPlan.data.plan);
+
+const firstReport = await jsonFetch("/learning-workbench/plan/report", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ courseId, mode: "start" }),
+});
+check("生成第一天学习建议", firstReport.status === 200 && firstReport.data.report && firstReport.data.report.generatedBy === "ai", firstReport.data);
+check("建议含可直接执行的建议", Boolean(firstReport.data.report.advice), firstReport.data.report);
+check("建议含明日任务", firstReport.data.report.tomorrow.length >= 2 && Boolean(firstReport.data.report.tomorrow[0].title), firstReport.data.report.tomorrow);
+check("不再返回诊断报告", firstReport.data.report.diagnosis === undefined, firstReport.data.report);
+
+const againReport = await jsonFetch("/learning-workbench/plan/report", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ courseId }),
+});
+check("同一天建议幂等", againReport.data.report.id === firstReport.data.report.id, againReport.data.report);
+
+const pageView = await jsonFetch("/learning-workbench/progress", {
+  method: "PUT",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ id: docId, page: 2, zoom: 1 }),
+});
+check("记录阅读页", pageView.status === 200 && pageView.data.progress.page === 2, pageView.data);
+
+const activityReport = await jsonFetch("/learning-workbench/plan/report", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ courseId, force: true }),
+});
+check("建议写入今日阅读量", activityReport.status === 200 && activityReport.data.report.stats.pagesToday === 1, activityReport.data.report && activityReport.data.report.stats);
+check("建议保存到计划", activityReport.data.plan.reports.length === 1 && activityReport.data.plan.lastReportDate === activityReport.data.report.date, activityReport.data.plan);
+
+const planWithToday = await jsonFetch("/learning-workbench/plan?courseId=" + encodeURIComponent(courseId));
+check("计划接口返回今日记录", planWithToday.status === 200 && planWithToday.data.today.pagesToday === 1, planWithToday.data.today);
 
 const droppedPlan = await jsonFetch("/learning-workbench/plan?courseId=" + encodeURIComponent(courseId), { method: "DELETE" });
 check("删除计划", droppedPlan.status === 200 && droppedPlan.data.deleted, droppedPlan.data);

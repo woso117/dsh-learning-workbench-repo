@@ -3,7 +3,7 @@
   "version": "0.4.0",
   "private": true,
   "type": "module",
-  "description": "AI 学习工作台：管理课程资料，PDF 原样阅读，DOCX/PPTX/TXT/MD 本机直接抽取文本，选中文字向 AI 助教提问（无需 Python）。",
+  "description": "AI 学习工作台：课程资料阅读、批注、知识卡、学习计划与每日诊断/明日任务，非 PDF 本机直接抽取文本（无需 Python）。",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

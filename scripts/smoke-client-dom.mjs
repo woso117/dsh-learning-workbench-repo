@@ -179,11 +179,32 @@ const checks = [
   ["shows underline hint", html.includes("下划线")],
   ["shows mode switch", html.includes("资料+补充")],
   ["shows whole-doc toggle", html.includes("整本资料")],
-  ["shows plan entry", html.includes("还没有学习计划")],
+  ["shows plan entry", html.includes("制定学习计划")],
 ];
 
+/* 自选配色：打开取色器，选海蓝，确认 CSS 变量与本地保存都更新 */
+const themeButton = container.querySelector(".lwb-theme-btn");
+checks.push(["shows theme picker", Boolean(themeButton) && html.includes("配色")]);
+if (themeButton) {
+  await React.act(async () => {
+    themeButton.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  });
+  const swatch = [...container.querySelectorAll(".lwb-theme-swatch")].find((node) => node.getAttribute("title") === "海蓝");
+  if (swatch) {
+    await React.act(async () => {
+      swatch.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    });
+  }
+  const pageNode = container.querySelector(".lwb-page");
+  checks.push(["applies custom accent", Boolean(pageNode) && pageNode.style.getPropertyValue("--lwb-accent") === "#2563eb"]);
+  checks.push(["saves custom accent", window.localStorage.getItem("alw.accent") === "#2563eb"]);
+  await React.act(async () => {
+    themeButton.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  });
+}
+
 /* 打开学习计划问卷 */
-const planEntry = [...container.querySelectorAll("button")].find((node) => (node.getAttribute("title") || "") === "制定学习计划");
+const planEntry = container.querySelector(".lwb-plan-card");
 if (planEntry) {
   await React.act(async () => {
     planEntry.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));

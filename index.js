@@ -112,7 +112,7 @@ function ensureDirs() {
 }
 
 function emptyState() {
-  return { version: 1, courses: [], documents: [], chats: {}, annotations: [], notes: [], cards: [], plans: {} };
+  return { version: 1, courses: [], documents: [], chats: {}, annotations: [], notes: [], cards: [], plans: {}, activity: {} };
 }
 
 async function loadState() {
@@ -130,6 +130,7 @@ async function loadState() {
       notes: Array.isArray(parsed.notes) ? parsed.notes : [],
       cards: Array.isArray(parsed.cards) ? parsed.cards : [],
       plans: parsed.plans && typeof parsed.plans === "object" ? parsed.plans : {},
+      activity: parsed.activity && typeof parsed.activity === "object" ? parsed.activity : {},
     };
   } catch {
     state.loaded = emptyState();
@@ -328,6 +329,22 @@ function normalizeExamDate(value) {
   return Number.isFinite(at) ? text : null;
 }
 
+const PLAN_FOCUS_MAX = 20;
+
+function normalizeFocusPoints(value) {
+  const list = Array.isArray(value) ? value : String(value || "").split(/\r?\n/);
+  const seen = new Set();
+  const points = [];
+  for (const item of list) {
+    const text = String(item || "").trim().replace(/\s+/g, " ").slice(0, 80);
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    points.push(text);
+    if (points.length >= PLAN_FOCUS_MAX) break;
+  }
+  return points;
+}
+
 function clampInt(value, min, max, fallbackValue) {
   const number = Math.floor(Number(value));
   if (!Number.isFinite(number)) return fallbackValue;
@@ -339,6 +356,126 @@ function planDaysLeft(plan) {
   const at = Date.parse(plan.examDate + "T23:59:59");
   if (!Number.isFinite(at)) return null;
   return Math.max(0, Math.ceil((at - Date.now()) / 86400000));
+}
+
+/* ---------------- 每日学习记录 ---------------- */
+
+/* 用本地日期，避免 UTC 在早上 8 点前把“今天”算成昨天 */
+function localDateKey(value = new Date()) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function isoDateKey(value) {
+  if (!value) return "";
+  return localDateKey(new Date(value));
+}
+
+function dayNumberSince(startIso, dateKey) {
+  const start = localDateKey(new Date(startIso));
+  if (!start || !dateKey) return 1;
+  const startParts = start.split("-").map(Number);
+  const dateParts = dateKey.split("-").map(Number);
+  const startAt = Date.UTC(startParts[0], startParts[1] - 1, startParts[2]);
+  const dateAt = Date.UTC(dateParts[0], dateParts[1] - 1, dateParts[2]);
+  if (![startAt, dateAt].every(Number.isFinite)) return 1;
+  return Math.max(1, Math.round((dateAt - startAt) / 86400000) + 1);
+}
+
+function activityKey(courseId, date) {
+  return `${courseId}|${date}`;
+}
+
+function activityOf(s, courseId, date = localDateKey()) {
+  if (!s.activity || typeof s.activity !== "object") s.activity = {};
+  const key = activityKey(courseId, date);
+  let entry = s.activity[key];
+  if (!entry || typeof entry !== "object") {
+    entry = { courseId, date, pages: {}, updatedAt: new Date().toISOString() };
+    s.activity[key] = entry;
+  }
+  if (!entry.pages || typeof entry.pages !== "object") entry.pages = {};
+  return entry;
+}
+
+function recordPageView(s, doc, page) {
+  const entry = activityOf(s, doc.courseId);
+  entry.pages[`${doc.id}:${page}`] = true;
+  entry.updatedAt = new Date().toISOString();
+  const keys = Object.keys(s.activity).sort();
+  while (keys.length > 60) delete s.activity[keys.shift()];
+}
+
+/* 今天真实发生了什么：页数来自阅读进度，其余来自卡片/对话/笔记的时间戳 */
+function studySnapshot(s, courseId, date = localDateKey()) {
+  const docs = s.documents.filter((doc) => doc.courseId === courseId);
+  const cards = (s.cards || []).filter((card) => card.courseId === courseId);
+  const activity = activityOf(s, courseId, date);
+  const pageKeys = Object.keys(activity.pages || {});
+  const docIds = new Set(docs.map((doc) => doc.id));
+
+  let questions = 0;
+  for (const [key, list] of Object.entries(s.chats || {})) {
+    if (key !== `course:${courseId}` && !docIds.has(key)) continue;
+    for (const message of list || []) {
+      if (message && message.role === "user" && isoDateKey(message.createdAt) === date) questions += 1;
+    }
+  }
+
+  const reviewed = cards.filter((card) => isoDateKey(card.lastReviewedAt) === date);
+  const created = cards.filter((card) => isoDateKey(card.createdAt) === date);
+  const notes = (s.notes || []).filter(
+    (note) => note.courseId === courseId && isoDateKey(note.createdAt) === date,
+  );
+  const annotations = (s.annotations || []).filter(
+    (item) => item.courseId === courseId && isoDateKey(item.createdAt) === date,
+  );
+  const totalPages = docs.reduce((sum, doc) => sum + (Number(doc.pageCount) || 0), 0);
+  const readPages = docs.reduce((sum, doc) => sum + (Number(doc.progress && doc.progress.page) || 0), 0);
+
+  return {
+    date,
+    documents: docs.length,
+    totalPages,
+    readPages,
+    remainPages: Math.max(0, totalPages - readPages),
+    pagesToday: pageKeys.length,
+    documentsTouched: new Set(pageKeys.map((key) => key.split(":")[0])).size,
+    questions,
+    notes: notes.length,
+    annotations: annotations.length,
+    cards: cards.length,
+    cardsReviewed: reviewed.length,
+    cardsCreated: created.length,
+    mastered: cards.filter((card) => cardLevel(card) === "mastered").length,
+    weak: cards.filter((card) => cardLevel(card) === "weak").length,
+    due: cards.filter((card) => isDue(card)).length,
+    weakCards: cards
+      .filter((card) => cardLevel(card) === "weak")
+      .slice(0, 6)
+      .map((card) => ({
+        front: String(card.front || "").slice(0, 90),
+        lapses: Number(card.lapses) || 0,
+        box: Number(card.box) || 0,
+      })),
+    dueCards: cards.filter((card) => isDue(card)).slice(0, 8).map((card) => String(card.front || "").slice(0, 90)),
+    reviewedCards: reviewed.slice(0, 8).map((card) => ({
+      front: String(card.front || "").slice(0, 90),
+      grade: Number.isFinite(Number(card.lastGrade)) ? Number(card.lastGrade) : null,
+      box: Number(card.box) || 0,
+    })),
+    documentsProgress: docs.slice(0, 10).map((doc) => ({
+      name: String(doc.name || "").slice(0, 120),
+      format: doc.format,
+      page: Math.max(1, Number(doc.progress && doc.progress.page) || 1),
+      pageCount: Number(doc.pageCount) || 0,
+    })),
+    hasActivity: pageKeys.length + questions + reviewed.length + created.length + notes.length + annotations.length > 0,
+  };
 }
 
 function courseTotals(s, courseId) {
@@ -371,6 +508,208 @@ function fallbackStages({ days, level }) {
     stages.push({ title: "讲给别人听", principle: "每张卡假装讲给同学听：定义、为什么、举一个反例；讲不出来的就是没掌握。" });
   }
   return stages;
+}
+
+/* 模型不可用时的兜底建议：仍然给出可以直接执行的动作 */
+function fallbackDailyReport({ plan, snapshot, courseName, dayNumber, isFirst }) {
+  const minutes = Number(plan.dailyMinutes) || 30;
+  const docs = snapshot.documentsProgress || [];
+  const nextDoc = docs.find((doc) => (doc.pageCount || 0) > (doc.page || 1)) || docs[0] || null;
+  const nextPage = nextDoc ? Math.max(1, Math.min(nextDoc.pageCount || 9999, (nextDoc.page || 1) + 1)) : 1;
+  const docLabel = nextDoc ? `《${nextDoc.name}》` : "课程资料";
+  const emptyDay = !snapshot.hasActivity;
+
+  let advice = "";
+  if (isFirst && emptyDay) {
+    advice = `今天是计划第 ${dayNumber} 天，先用 ${Math.min(minutes, 30)} 分钟打开${docLabel}，读完一小节就停下来，用自己的话存 2 张卡；结束前合上资料复述一遍。`;
+  } else if (emptyDay) {
+    advice = `今天还没有学习记录。明天先用 10 分钟清掉 ${snapshot.due} 张到期卡，再打开${docLabel}读一小节；只求启动，不求学完。`;
+  } else if (snapshot.due > 0) {
+    advice = `今天已经推进了 ${snapshot.pagesToday} 页。明天先把 ${snapshot.due} 张到期卡清掉，再推进${docLabel}的下一节；到期卡答错时把错因写进卡片背面。`;
+  } else if (snapshot.weak > 0) {
+    advice = `明天优先补 ${snapshot.weak} 张薄弱卡：先回忆再看答案，连续两次答对才算过；然后回到${docLabel}把没读懂的那一节重读一遍。`;
+  } else {
+    advice = `保持当前节奏。明天先推进${docLabel}的新内容，再用 10 分钟闭卷回忆今天学过的概念。`;
+  }
+
+  const markedFocus = plan.reviewIncludeFocus && Array.isArray(plan.focusPoints)
+    ? plan.focusPoints.slice(0, 5)
+    : [];
+  if (markedFocus.length > 0 && !advice.includes("标记")) {
+    advice += ` 明天复习先过你标记的「${markedFocus.slice(0, 3).join("、")}」。`;
+  }
+  const tomorrow = [];
+  if (snapshot.due > 0) {
+    tomorrow.push({
+      title: "清掉到期卡",
+      detail: `复习 ${snapshot.due} 张到期卡：先合上答案回忆，再对照卡片背面；答错的写下错因。`,
+      minutes: Math.min(25, Math.max(10, minutes)),
+    });
+  }
+  if (markedFocus.length > 0) {
+    tomorrow.push({
+      title: "复习标记重点",
+      detail: `先过这些点：${markedFocus.slice(0, 3).join("、")}${markedFocus.length > 3 ? " 等" : ""}。每个点合上资料用自己的话讲一遍，讲不出的标记为薄弱卡。`,
+      minutes: 15,
+    });
+  }
+  if (isFirst && emptyDay) {
+    tomorrow.push({
+      title: "先读一小节",
+      detail: `打开${docLabel}${nextDoc && nextDoc.pageCount ? `，从第 ${nextPage} 页开始` : ""}，读 ${Math.min(5, Math.max(2, Math.ceil(minutes / 10)))} 页或一小节，别做笔记，先看懂。`,
+      minutes: Math.min(30, Math.max(10, minutes)),
+    });
+    tomorrow.push({
+      title: "存 2 张卡并复述",
+      detail: "读完停下来，用自己的话写 2 张卡；最后合上资料，把这一节讲给自己听一遍。",
+      minutes: 10,
+    });
+  } else {
+    tomorrow.push({
+      title: "推进资料",
+      detail: `打开${docLabel}${nextDoc && nextDoc.pageCount ? `，从第 ${nextPage} 页读起` : ""}，读 ${Math.min(8, Math.max(2, Math.ceil(minutes / 8)))} 页，中途至少停下复述一次。`,
+      minutes: Math.min(35, Math.max(10, minutes)),
+    });
+    tomorrow.push({
+      title: snapshot.weak > 0 ? "补薄弱卡" : "闭卷自测",
+      detail: snapshot.weak > 0
+        ? `挑 ${Math.max(2, Math.min(5, snapshot.weak))} 张薄弱卡做闭卷自测，连续两次答对才算过。`
+        : "合上资料，用「测一测」抽 3 张卡自测；答不出的标记出来，明天先补。",
+      minutes: 15,
+    });
+  }
+
+  return {
+    advice: advice.slice(0, 600),
+    tomorrow: tomorrow.slice(0, 4),
+    focus: (markedFocus.length > 0
+      ? markedFocus
+      : snapshot.weakCards.length > 0
+        ? snapshot.weakCards.map((card) => card.front)
+        : [courseName]
+    ).slice(0, 3),
+  };
+}
+
+/* ---------------- 每日学习建议 ---------------- */
+
+function normalizeTomorrow(items) {
+  if (!Array.isArray(items)) return [];
+  return items
+    .slice(0, 4)
+    .map((item) => ({
+      title: String(item && item.title ? item.title : "").trim().slice(0, 40),
+      detail: String(item && item.detail ? item.detail : "").trim().slice(0, 240),
+      minutes: clampInt(item && item.minutes, 5, 180, 20),
+    }))
+    .filter((item) => item.title && item.detail);
+}
+
+function normalizeFocus(items) {
+  if (!Array.isArray(items)) return [];
+  return items
+    .map((item) => String(item || "").trim().slice(0, 60))
+    .filter(Boolean)
+    .slice(0, 3);
+}
+
+async function generateDailyReport(ctx, s, course, plan, date, options = {}) {
+  const reports = Array.isArray(plan.reports) ? plan.reports : [];
+  const existing = reports.find((report) => report && report.date === date);
+  if (existing && !options.force) return existing;
+
+  const snapshot = studySnapshot(s, course.id, date);
+  const dayNumber = dayNumberSince(plan.startedAt, date);
+  const isFirst = reports.length === 0;
+  const previous = reports
+    .filter((report) => report && report.date < date)
+    .sort((left, right) => left.date.localeCompare(right.date))
+    .slice(-1)[0] || null;
+  const daysLeft = planDaysLeft(plan);
+
+  const context = {
+    course: course.name,
+    date,
+    dayNumber,
+    isFirstDay: isFirst,
+    exam: plan.examDate ? { examDate: plan.examDate, daysLeft } : null,
+    plan: {
+      dailyMinutes: Number(plan.dailyMinutes) || 30,
+      level: LEVEL_TEXT[plan.level] || LEVEL_TEXT.concept,
+      status: STATUS_TEXT[plan.status] || STATUS_TEXT.fresh,
+      concern: plan.concern || "",
+      note: plan.note || "",
+      stages: (plan.stages || []).map((stage) => String(stage.title || "")).filter(Boolean),
+      focusPoints: plan.focusPoints || [],
+      reviewIncludeFocus: Boolean(plan.reviewIncludeFocus),
+    },
+    today: snapshot,
+    previousReport: previous
+      ? {
+          date: previous.date,
+          advice: previous.advice,
+          tomorrow: (previous.tomorrow || []).map((item) => item.title + "：" + item.detail),
+        }
+      : null,
+  };
+
+  let parsed = null;
+  try {
+    const raw = await generateText(ctx, {
+      system: [
+        "你是「每日学习建议教练」，在一天的学习结束后直接给学生可以执行的学习建议和明日任务。",
+        "不要写诊断、总结或复盘报告，只给建议。",
+        "只输出 JSON，不要其他文字，格式：",
+        '{"advice":"2-4 句可直接执行的学习建议","tomorrow":[{"title":"任务名，不超过 16 字","detail":"具体做什么、做到什么程度，不超过 120 字","minutes":20}],"focus":["1-3 个重点概念"]}',
+        "硬性要求：",
+        "- 只使用给定数据，不编造今天没有发生的学习行为。",
+        "- 如果 isFirstDay 或今天没有记录，直接给“今天/明天先学什么”的最小启动建议。",
+        "- 明日任务 2-4 条，每条包含动作、范围、验收标准和预计分钟，不要空话。",
+        "- 距考试 <=3 天只安排高频考点、错题和薄弱卡；<=7 天压缩范围；>7 天按阶段推进。",
+        "- 如果 reviewIncludeFocus 为 true，明日任务必须覆盖 focusPoints 里的学生重点/不会的点；不要编造没有给的内容。",
+        "- 数字只能使用给定的页数、卡片数和天数，不要编造。",
+        "- 语气像教练：直接、温和、具体，不夸张。",
+      ].join("\n"),
+      user: [
+        options.mode === "start" ? "这是一次「第一天启动」请求：请重点告诉学生今天先学什么。" : "",
+        "以下是今天的学习数据（JSON）：",
+        JSON.stringify(context, null, 2),
+      ].filter(Boolean).join("\n"),
+      temperature: 0.45,
+    });
+    parsed = parseJsonLoose(raw);
+  } catch {
+    parsed = null;
+  }
+
+  const fallback = fallbackDailyReport({ plan, snapshot, courseName: course.name, dayNumber, isFirst });
+  const advice = String((parsed && parsed.advice) || "").trim().slice(0, 800) || fallback.advice;
+  const tomorrow = normalizeTomorrow(parsed && parsed.tomorrow);
+  const focus = normalizeFocus(parsed && parsed.focus);
+  const generatedBy = parsed && parsed.advice && tomorrow.length > 0 ? "ai" : "fallback";
+
+  const now = new Date().toISOString();
+  const report = {
+    id: existing ? existing.id : randomUUID(),
+    date,
+    dayNumber,
+    createdAt: now,
+    generatedBy,
+    stats: snapshot,
+    advice,
+    tomorrow: tomorrow.length > 0 ? tomorrow : fallback.tomorrow,
+    focus: focus.length > 0 ? focus : fallback.focus,
+  };
+
+  plan.reports = reports
+    .filter((item) => item && item.date !== date)
+    .concat(report)
+    .sort((left, right) => left.date.localeCompare(right.date))
+    .slice(-30);
+  plan.lastReportDate = plan.reports[plan.reports.length - 1].date;
+  plan.updatedAt = now;
+  await persist();
+  return report;
 }
 
 /* ---------------- 检索 ---------------- */
@@ -528,6 +867,16 @@ async function buildPrompt(s, { courseId, documentId, page, selectedText, questi
   if (selectedText && String(selectedText).trim()) {
     hasMaterial = true;
     parts.push(`用户选中的文字：\n"""\n${String(selectedText).trim().slice(0, 2000)}\n"""`);
+  }
+
+  const plan = planOf(s, courseId);
+  if (plan && plan.reviewIncludeFocus && Array.isArray(plan.focusPoints) && plan.focusPoints.length > 0) {
+    parts.push(
+      `【学生标记的重点 / 不会的点】\n${plan.focusPoints
+        .slice(0, 12)
+        .map((point) => "- " + point)
+        .join("\n")}\n讲解和复习时优先覆盖这些点；资料里没有依据时不要编造。`,
+    );
   }
 
   if (doc && doc.format !== "pdf" && doc.hasMarkdown) {
@@ -1337,15 +1686,20 @@ function createHandler(ctx) {
       if (!body) return fail("请求体不是合法 JSON", 400, "INVALID_BODY");
       const card = cardOf(s, String(body.id || ""));
       if (!card) return fail("知识卡不存在", 404, "NO_CARD");
+      const plan = planOf(s, card.courseId);
+      const focusPoints = plan && plan.reviewIncludeFocus && Array.isArray(plan.focusPoints)
+        ? plan.focusPoints.slice(0, 8)
+        : [];
       let question;
       try {
         question = await generateText(ctx, {
           system:
-            "你是出题助教。根据给定的知识卡出一道题，考察学生是否真正理解、能否用自己的话解释或应用，不要考死记硬背。只输出题干本身，不超过 120 字；不要给答案、不要编号、不要任何解释或前后缀。",
+            "你是出题助教。根据给定的知识卡出一道题，考察学生是否真正理解、能否用自己的话解释或应用，不要考死记硬背。只输出题干本身，不超过 120 字；不要给答案、不要编号、不要任何解释或前后缀。如果给了学生标记的重点/不会的点，优先围绕这些点出题，但不要编造卡片之外的知识。",
           user: [
             `【知识卡】${card.front}`,
             `【卡片内容】${card.back}`,
             card.sourceText ? `【原文摘录】${card.sourceText}` : "",
+            focusPoints.length > 0 ? `【学生标记的重点 / 不会的点】\n${focusPoints.map((point) => "- " + point).join("\n")}` : "",
           ]
             .filter(Boolean)
             .join("\n\n"),
@@ -1416,7 +1770,12 @@ function createHandler(ctx) {
       const courseId = String(url.searchParams.get("courseId") || "");
       if (!courseOf(s, courseId)) return fail("课程不存在", 404, "NO_COURSE");
       const plan = planOf(s, courseId);
-      return json({ plan, stats: courseTotals(s, courseId), daysLeft: planDaysLeft(plan) });
+      return json({
+        plan,
+        stats: courseTotals(s, courseId),
+        daysLeft: planDaysLeft(plan),
+        today: studySnapshot(s, courseId),
+      });
     }
 
     if (method === "PUT" && route === "plan") {
@@ -1432,15 +1791,25 @@ function createHandler(ctx) {
         level: PLAN_LEVELS.includes(String(body.level)) ? String(body.level) : "concept",
         status: PLAN_STATUS.includes(String(body.status)) ? String(body.status) : "fresh",
         concern: String(body.concern || "").trim().slice(0, 400),
+        focusPoints: normalizeFocusPoints(
+          body.focusPoints === undefined ? previous.focusPoints : body.focusPoints,
+        ),
+        reviewIncludeFocus:
+          body.reviewIncludeFocus === undefined
+            ? Boolean(previous.reviewIncludeFocus)
+            : Boolean(body.reviewIncludeFocus),
         note: String(previous.note || ""),
         stages: Array.isArray(previous.stages) ? previous.stages : [],
+        reports: Array.isArray(previous.reports) ? previous.reports : [],
+        lastReportDate: previous.lastReportDate || null,
+        startedAt: previous.startedAt || now,
         createdAt: previous.createdAt || now,
         updatedAt: now,
         generatedBy: previous.generatedBy || "none",
       };
       s.plans[courseId] = plan;
       await persist();
-      return json({ plan, stats: courseTotals(s, courseId), daysLeft: planDaysLeft(plan) });
+      return json({ plan, stats: courseTotals(s, courseId), daysLeft: planDaysLeft(plan), today: studySnapshot(s, courseId) });
     }
 
     if (method === "DELETE" && route === "plan") {
@@ -1458,12 +1827,20 @@ function createHandler(ctx) {
       const courseId = String(body.courseId || "");
       const course = courseOf(s, courseId);
       if (!course) return fail("课程不存在", 404, "NO_COURSE");
+      const previous = planOf(s, courseId) || {};
       const draft = {
         examDate: normalizeExamDate(body.examDate),
         dailyMinutes: clampInt(body.dailyMinutes, 5, 240, 30),
         level: PLAN_LEVELS.includes(String(body.level)) ? String(body.level) : "concept",
         status: PLAN_STATUS.includes(String(body.status)) ? String(body.status) : "fresh",
         concern: String(body.concern || "").trim().slice(0, 400),
+        focusPoints: normalizeFocusPoints(
+          body.focusPoints === undefined ? previous.focusPoints : body.focusPoints,
+        ),
+        reviewIncludeFocus:
+          body.reviewIncludeFocus === undefined
+            ? Boolean(previous.reviewIncludeFocus)
+            : Boolean(body.reviewIncludeFocus),
       };
       const stats = courseTotals(s, courseId);
       const days = planDaysLeft(draft);
@@ -1481,6 +1858,7 @@ function createHandler(ctx) {
             "- 阶段要有递进：先框架，再精读，再补薄弱，最后回忆自测。",
             "- 距离考试 <=7 天时压缩为 2-3 个阶段，优先能拿分的内容。",
             "- 学生已说明的顾虑要在某个阶段里被回应。",
+            "- 如果学生列了重点/不会的点，阶段安排要覆盖这些点；不要编造学生没写的内容。",
           ].join("\n"),
           user: [
             `课程：${course.name}`,
@@ -1491,6 +1869,8 @@ function createHandler(ctx) {
             `资料：${stats.documents} 份，共 ${stats.pages} 页`,
             `已有知识卡：${stats.cards} 张（已掌握 ${stats.mastered}，薄弱 ${stats.weak}）`,
             `学生最担心的：${draft.concern || "未填写"}`,
+            `重点 / 不会的点：${draft.focusPoints.length ? draft.focusPoints.join("、") : "未填写"}`,
+            `复习时是否带上这些重点：${draft.reviewIncludeFocus ? "是" : "否"}`,
           ].join("\n"),
           temperature: 0.4,
         });
@@ -1517,18 +1897,52 @@ function createHandler(ctx) {
       }
 
       const now = new Date().toISOString();
-      const previous = planOf(s, courseId) || {};
       const plan = {
         ...draft,
         note,
         stages,
+        reports: Array.isArray(previous.reports) ? previous.reports : [],
+        lastReportDate: previous.lastReportDate || null,
+        startedAt: previous.startedAt || now,
         createdAt: previous.createdAt || now,
         updatedAt: now,
         generatedBy,
       };
       s.plans[courseId] = plan;
       await persist();
-      return json({ plan, stats, daysLeft: days });
+      return json({ plan, stats, daysLeft: days, today: studySnapshot(s, courseId) });
+    }
+
+    /* 结束今天的学习：直接生成「学习建议 + 明日任务」 */
+    if (method === "POST" && route === "plan/report") {
+      const body = await request.json().catch(() => null);
+      if (!body) return fail("请求体不是合法 JSON", 400, "INVALID_BODY");
+      const courseId = String(body.courseId || "");
+      const course = courseOf(s, courseId);
+      if (!course) return fail("课程不存在", 404, "NO_COURSE");
+      const plan = planOf(s, courseId);
+      if (!plan) return fail("还没有学习计划", 404, "NO_PLAN");
+      const date = normalizeExamDate(body.date) || localDateKey();
+      if (date > localDateKey()) return fail("不能给未来的日期生成建议", 400, "FUTURE_DATE");
+      try {
+        const report = await generateDailyReport(ctx, s, course, plan, date, {
+          force: Boolean(body.force),
+          mode: String(body.mode || ""),
+        });
+        return json({
+          plan,
+          report,
+          stats: studySnapshot(s, courseId, date),
+          today: studySnapshot(s, courseId),
+          daysLeft: planDaysLeft(plan),
+        });
+      } catch (error) {
+        return fail(
+          `生成学习建议失败：${error instanceof Error ? error.message : String(error)}`,
+          500,
+          "REPORT_FAILED",
+        );
+      }
     }
 
     /* ---- 阅读进度 ---- */
@@ -1541,6 +1955,7 @@ function createHandler(ctx) {
       const zoom = Math.min(3, Math.max(0.5, Number(body.zoom) || 1));
       doc.progress = { page, zoom };
       doc.updatedAt = new Date().toISOString();
+      recordPageView(s, doc, page);
       await persist();
       return json({ progress: doc.progress });
     }
