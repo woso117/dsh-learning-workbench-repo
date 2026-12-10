@@ -66,6 +66,32 @@ const routes = {
   "/learning-workbench/chat?courseId=course-1&documentId=doc-1": { messages: [] },
   "/learning-workbench/annotations?documentId=doc-1": { annotations: [] },
   "/learning-workbench/notes?courseId=course-1&documentId=doc-1": { notes: [] },
+  "/learning-workbench/cards?courseId=course-1": {
+    cards: [
+      {
+        id: "card-1",
+        courseId: "course-1",
+        documentId: "doc-1",
+        page: 1,
+        front: "需求定律是什么？",
+        back: "价格上升，需求量减少。",
+        sourceText: "",
+        tags: [],
+        noteId: null,
+        box: 1,
+        ease: 2.5,
+        intervalDays: 1,
+        reps: 1,
+        lapses: 0,
+        dueAt: new Date(Date.now() + 86400000).toISOString(),
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        level: "learning",
+        due: false,
+      },
+    ],
+    summary: { total: 1, due: 0, weak: 0, mastered: 0 },
+  },
 };
 
 globalThis.fetch = async (url) => {
@@ -139,7 +165,26 @@ const checks = [
   ["renders converted content", html.includes("需求定律")],
   ["shows AI panel", html.includes("AI 助教")],
   ["shows underline hint", html.includes("下划线")],
+  ["shows mode switch", html.includes("资料+补充")],
+  ["shows whole-doc toggle", html.includes("整本资料")],
 ];
+
+/* 切到「掌握」面板，验证知识卡渲染 */
+const toggle = [...container.querySelectorAll("button")].find((node) => (node.getAttribute("title") || "") === "掌握情况与今日复习");
+if (toggle) {
+  await React.act(async () => {
+    toggle.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  });
+  await React.act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 80));
+  });
+}
+const cardsHtml = container.innerHTML;
+checks.push(["opens mastery panel", cardsHtml.includes("掌握情况")]);
+checks.push(["renders knowledge card", cardsHtml.includes("需求定律是什么？")]);
+checks.push(["shows review action", cardsHtml.includes("开始复习")]);
+checks.push(["shows card level", cardsHtml.includes("在学")]);
+
 for (const [label, passed] of checks) console.log(passed ? "PASS" : "FAIL", "-", label);
-console.log("html length:", html.length);
+console.log("html length:", html.length, "->", cardsHtml.length);
 if (checks.some(([, passed]) => !passed)) process.exit(1);

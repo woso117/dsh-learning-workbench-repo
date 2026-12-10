@@ -112,7 +112,7 @@ function ensureDirs() {
 }
 
 function emptyState() {
-  return { version: 1, courses: [], documents: [], chats: {}, annotations: [], notes: [] };
+  return { version: 1, courses: [], documents: [], chats: {}, annotations: [], notes: [], cards: [] };
 }
 
 async function loadState() {
@@ -128,6 +128,7 @@ async function loadState() {
       chats: parsed.chats && typeof parsed.chats === "object" ? parsed.chats : {},
       annotations: Array.isArray(parsed.annotations) ? parsed.annotations : [],
       notes: Array.isArray(parsed.notes) ? parsed.notes : [],
+      cards: Array.isArray(parsed.cards) ? parsed.cards : [],
     };
   } catch {
     state.loaded = emptyState();
@@ -272,6 +273,87 @@ function chatKey(documentId, courseId) {
 
 function getChats(s, courseId, documentId) {
   return s.chats[chatKey(documentId, courseId)] ?? [];
+}
+
+/* ---------------- 知识卡与掌握度 ---------------- */
+
+const CARD_MAX_FRONT = 300;
+const CARD_MAX_BACK = 4000;
+
+function cardOf(s, cardId) {
+  return (s.cards || []).find((card) => card.id === cardId) || null;
+}
+
+/* box 0-5：0 未学，1-2 在学，3-4 熟悉，5 掌握；lapses 多且 box 低视为薄弱 */
+function cardLevel(card) {
+  const box = Number(card.box) || 0;
+  if (box >= 5) return "mastered";
+  if (box >= 3) return "familiar";
+  if (box >= 1) return "learning";
+  return Number(card.lapses) > 0 ? "weak" : "new";
+}
+
+function isDue(card, now = Date.now()) {
+  if (!card.dueAt) return true;
+  const at = Date.parse(card.dueAt);
+  return !Number.isFinite(at) || at <= now;
+}
+
+/* 简化 SM-2：grade 0 完全不会 / 1 有印象 / 2 基本会 / 3 很熟 */
+function scheduleCard(card, grade) {
+  const g = Math.max(0, Math.min(3, Math.floor(Number(grade) || 0)));
+  let box = Number(card.box) || 0;
+  let ease = Number(card.ease) || 2.5;
+  let intervalDays = Number(card.intervalDays) || 0;
+  const reps = (Number(card.reps) || 0) + 1;
+  let lapses = Number(card.lapses) || 0;
+
+  if (g <= 1) {
+    box = 0;
+    /* 完全不会：立刻回到待复习队列，今天反复练到会为止；只是有印象：明天再见 */
+    intervalDays = g === 0 ? 0 : 1;
+    lapses += 1;
+    ease = Math.max(1.3, ease - 0.2);
+  } else {
+    box = Math.min(5, box + 1);
+    if (g === 3) ease = Math.min(2.8, ease + 0.1);
+    intervalDays = box === 1 ? 1 : Math.min(120, Math.round(Math.max(1, intervalDays || 1) * ease));
+  }
+
+  const now = Date.now();
+  return {
+    box,
+    ease: Math.round(ease * 100) / 100,
+    intervalDays,
+    reps,
+    lapses,
+    lastGrade: g,
+    lastReviewedAt: new Date(now).toISOString(),
+    dueAt: new Date(now + intervalDays * 86400000).toISOString(),
+  };
+}
+
+function cardSummary(s, courseId) {
+  const list = (s.cards || []).filter((card) => !courseId || card.courseId === courseId);
+  const now = Date.now();
+  return {
+    total: list.length,
+    due: list.filter((card) => isDue(card, now)).length,
+    weak: list.filter((card) => cardLevel(card) === "weak").length,
+    mastered: list.filter((card) => cardLevel(card) === "mastered").length,
+  };
+}
+
+function parseJsonLoose(text) {
+  const source = String(text || "");
+  const start = source.indexOf("{");
+  const end = source.lastIndexOf("}");
+  if (start === -1 || end <= start) return null;
+  try {
+    return JSON.parse(source.slice(start, end + 1));
+  } catch {
+    return null;
+  }
 }
 
 /* ---------------- 检索 ---------------- */
@@ -716,6 +798,7 @@ function createHandler(ctx) {
       s.documents = s.documents.filter((d) => d.courseId !== courseId);
       s.annotations = (s.annotations || []).filter((a) => a.courseId !== courseId);
       s.notes = (s.notes || []).filter((n) => n.courseId !== courseId);
+      s.cards = (s.cards || []).filter((c) => c.courseId !== courseId);
       for (const doc of removed) {
         delete s.chats[doc.id];
         await fsp.rm(originalPath(doc.id, doc.ext || ".pdf"), { force: true }).catch(() => undefined);
@@ -813,6 +896,7 @@ function createHandler(ctx) {
       s.documents = s.documents.filter((d) => d.id !== docId);
       s.annotations = (s.annotations || []).filter((a) => a.documentId !== docId);
       s.notes = (s.notes || []).filter((n) => n.documentId !== docId);
+      s.cards = (s.cards || []).filter((c) => c.documentId !== docId);
       delete s.chats[docId];
       await fsp.rm(originalPath(doc.id, doc.ext || ".pdf"), { force: true }).catch(() => undefined);
       await fsp.rm(textPath(docId), { force: true }).catch(() => undefined);
@@ -1126,6 +1210,186 @@ function createHandler(ctx) {
       s.notes = [...(s.notes || []), note];
       await persist();
       return json({ note }, 201);
+    }
+
+    /* ---- 知识卡 ---- */
+    if (method === "GET" && route === "cards") {
+      const courseId = String(url.searchParams.get("courseId") || "");
+      const documentId = String(url.searchParams.get("documentId") || "");
+      const onlyDue = url.searchParams.get("due") === "1";
+      const now = Date.now();
+      let list = (s.cards || []).slice();
+      if (courseId) list = list.filter((card) => card.courseId === courseId);
+      if (documentId) list = list.filter((card) => card.documentId === documentId);
+      if (onlyDue) list = list.filter((card) => isDue(card, now));
+      const rank = { weak: 0, new: 1, learning: 2, familiar: 3, mastered: 4 };
+      list = list
+        .map((card) => ({ ...card, level: cardLevel(card), due: isDue(card, now) }))
+        .sort(
+          (a, b) =>
+            (rank[a.level] ?? 9) - (rank[b.level] ?? 9) ||
+            String(a.dueAt || "").localeCompare(String(b.dueAt || "")),
+        );
+      return json({ cards: list, summary: cardSummary(s, courseId) });
+    }
+
+    if (method === "POST" && route === "cards") {
+      const body = await request.json().catch(() => null);
+      if (!body) return fail("请求体不是合法 JSON", 400, "INVALID_BODY");
+      const courseId = String(body.courseId || "");
+      if (!courseOf(s, courseId)) return fail("课程不存在", 404, "NO_COURSE");
+      const documentId = body.documentId ? String(body.documentId) : null;
+      if (documentId && !docOf(s, documentId)) return fail("资料不存在", 404, "NO_DOCUMENT");
+      const back = String(body.back || "").trim().slice(0, CARD_MAX_BACK);
+      const front =
+        String(body.front || "").trim().slice(0, CARD_MAX_FRONT) ||
+        (back ? back.replace(/\s+/g, " ").slice(0, 80) : "");
+      if (!front && !back) return fail("卡片内容不能为空", 400, "EMPTY_CARD");
+      const tags = Array.isArray(body.tags)
+        ? body.tags.map((tag) => String(tag).trim().slice(0, 20)).filter(Boolean).slice(0, 8)
+        : [];
+      const now = new Date().toISOString();
+      const card = {
+        id: randomUUID(),
+        courseId,
+        documentId,
+        page: Number.isFinite(Number(body.page)) ? Math.max(1, Math.floor(Number(body.page))) : null,
+        front,
+        back: back || front,
+        sourceText: String(body.sourceText || "").trim().slice(0, 2000),
+        tags,
+        noteId: body.noteId ? String(body.noteId) : null,
+        box: 0,
+        ease: 2.5,
+        intervalDays: 0,
+        reps: 0,
+        lapses: 0,
+        dueAt: now,
+        createdAt: now,
+        updatedAt: now,
+      };
+      s.cards = [...(s.cards || []), card];
+      await persist();
+      return json({ card: { ...card, level: cardLevel(card), due: true } }, 201);
+    }
+
+    if (method === "PATCH" && route === "cards") {
+      const body = await request.json().catch(() => null);
+      if (!body) return fail("请求体不是合法 JSON", 400, "INVALID_BODY");
+      const card = cardOf(s, String(body.id || ""));
+      if (!card) return fail("知识卡不存在", 404, "NO_CARD");
+      if (typeof body.front === "string" && body.front.trim()) {
+        card.front = body.front.trim().slice(0, CARD_MAX_FRONT);
+      }
+      if (typeof body.back === "string" && body.back.trim()) {
+        card.back = body.back.trim().slice(0, CARD_MAX_BACK);
+      }
+      if (Array.isArray(body.tags)) {
+        card.tags = body.tags.map((tag) => String(tag).trim().slice(0, 20)).filter(Boolean).slice(0, 8);
+      }
+      card.updatedAt = new Date().toISOString();
+      await persist();
+      return json({ card: { ...card, level: cardLevel(card), due: isDue(card) } });
+    }
+
+    if (method === "DELETE" && route === "cards") {
+      const cardId = String(url.searchParams.get("id") || "");
+      const before = (s.cards || []).length;
+      s.cards = (s.cards || []).filter((card) => card.id !== cardId);
+      if (s.cards.length === before) return fail("知识卡不存在", 404, "NO_CARD");
+      await persist();
+      return json({ deleted: true });
+    }
+
+    /* 自评或判分之后落一次复习结果 */
+    if (method === "POST" && route === "cards/schedule") {
+      const body = await request.json().catch(() => null);
+      if (!body) return fail("请求体不是合法 JSON", 400, "INVALID_BODY");
+      const card = cardOf(s, String(body.id || ""));
+      if (!card) return fail("知识卡不存在", 404, "NO_CARD");
+      Object.assign(card, scheduleCard(card, body.grade), { updatedAt: new Date().toISOString() });
+      await persist();
+      return json({ card: { ...card, level: cardLevel(card), due: isDue(card) } });
+    }
+
+    /* 基于卡片出一道题（不落库，不影响掌握度） */
+    if (method === "POST" && route === "cards/quiz") {
+      const body = await request.json().catch(() => null);
+      if (!body) return fail("请求体不是合法 JSON", 400, "INVALID_BODY");
+      const card = cardOf(s, String(body.id || ""));
+      if (!card) return fail("知识卡不存在", 404, "NO_CARD");
+      let question;
+      try {
+        question = await generateText(ctx, {
+          system:
+            "你是出题助教。根据给定的知识卡出一道题，考察学生是否真正理解、能否用自己的话解释或应用，不要考死记硬背。只输出题干本身，不超过 120 字；不要给答案、不要编号、不要任何解释或前后缀。",
+          user: [
+            `【知识卡】${card.front}`,
+            `【卡片内容】${card.back}`,
+            card.sourceText ? `【原文摘录】${card.sourceText}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+          temperature: 0.6,
+        });
+      } catch (error) {
+        return fail(`出题失败：${error instanceof Error ? error.message : String(error)}`, 502, "QUIZ_FAILED");
+      }
+      const cleaned = String(question || "")
+        .replace(/^["'“”\s]+|["'“”\s]+$/g, "")
+        .slice(0, 400);
+      if (!cleaned) return fail("模型没有返回题目", 502, "QUIZ_EMPTY");
+      return json({ question: cleaned });
+    }
+
+    /* 判分 + 更新掌握度 */
+    if (method === "POST" && route === "cards/grade") {
+      const body = await request.json().catch(() => null);
+      if (!body) return fail("请求体不是合法 JSON", 400, "INVALID_BODY");
+      const card = cardOf(s, String(body.id || ""));
+      if (!card) return fail("知识卡不存在", 404, "NO_CARD");
+      const question = String(body.question || "").trim().slice(0, 600);
+      const answer = String(body.answer || "").trim().slice(0, 4000);
+      if (!answer) return fail("先写下你的回答再提交", 400, "EMPTY_ANSWER");
+      let raw;
+      try {
+        raw = await generateText(ctx, {
+          system: [
+            "你是严格但鼓励学生的助教。判断学生对这张知识卡的回答是否真正理解。",
+            "只输出 JSON，不要任何其他文字，格式：",
+            '{"score":0,"verdict":"一句话结论","reason":"对在哪/错在哪","advice":"下一步怎么练"}',
+            "score 取值：0=完全不对或答非所问；1=只记住字面或有明显误解；2=基本正确但缺关键点；3=准确且能说清为什么。",
+          ].join("\n"),
+          user: [
+            `【知识卡】${card.front}`,
+            `【卡片内容】${card.back}`,
+            question ? `【题目】${question}` : "",
+            `【学生回答】${answer}`,
+          ]
+            .filter(Boolean)
+            .join("\n\n"),
+          temperature: 0.2,
+        });
+      } catch (error) {
+        return fail(`判分失败：${error instanceof Error ? error.message : String(error)}`, 502, "GRADE_FAILED");
+      }
+      const parsed = parseJsonLoose(raw);
+      const score = Math.max(0, Math.min(3, Math.floor(Number(parsed?.score)) || 0));
+      const feedback = {
+        verdict: String(parsed?.verdict || "").slice(0, 120),
+        reason: String(parsed?.reason || "").slice(0, 600),
+        advice: String(parsed?.advice || "").slice(0, 600),
+      };
+      Object.assign(card, scheduleCard(card, score), {
+        lastFeedback: { ...feedback, score, question, answer: answer.slice(0, 600), at: new Date().toISOString() },
+        updatedAt: new Date().toISOString(),
+      });
+      await persist();
+      return json({
+        score,
+        feedback,
+        card: { ...card, level: cardLevel(card), due: isDue(card) },
+      });
     }
 
     /* ---- 阅读进度 ---- */

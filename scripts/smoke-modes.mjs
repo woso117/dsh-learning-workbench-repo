@@ -40,8 +40,14 @@ const ctx = {
       return {
         stream(options) {
           calls.push(options);
+          const system = String(options.system || "");
+          const text = system.includes("判断学生对这张知识卡")
+            ? '{"score":2,"verdict":"基本正确","reason":"定义说对了，但没说明适用条件","advice":"补一句适用条件，并举一个身边的例子"}'
+            : system.includes("出题助教")
+              ? "请用你自己的话解释这张卡片的核心概念，并举一个你身边的例子。"
+              : "这是测试回答。";
           return (async function* () {
-            yield { type: "text-delta", text: "这是测试回答。" };
+            yield { type: "text-delta", text };
             yield { type: "finish", reason: { kind: "stop" } };
           })();
         },
@@ -206,7 +212,62 @@ if (existsSync(pdfPath)) {
   console.log("  - 跳过：测试 PDF 不存在");
 }
 
-console.log("6) 清理");
+console.log("6) 知识卡与掌握度");
+const madeCard = await jsonFetch("/learning-workbench/cards", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({
+    courseId,
+    documentId: docId,
+    page: 1,
+    front: "机会成本是什么？",
+    back: "选择一种方案时放弃的次优方案的价值。",
+    sourceText: "选择意味着放弃。",
+  }),
+});
+check("创建知识卡", madeCard.status === 201 && madeCard.data.card.level === "new", madeCard.data);
+const cardId = madeCard.data.card.id;
+
+const listBefore = await jsonFetch("/learning-workbench/cards?courseId=" + encodeURIComponent(courseId));
+check("卡片列表与统计", listBefore.status === 200 && listBefore.data.cards.length === 1 && listBefore.data.summary.due === 1, listBefore.data.summary);
+
+const quiz = await jsonFetch("/learning-workbench/cards/quiz", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ id: cardId }),
+});
+check("AI 出题", quiz.status === 200 && quiz.data.question.includes("例子"), quiz.data);
+
+const graded = await jsonFetch("/learning-workbench/cards/grade", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ id: cardId, question: quiz.data.question, answer: "就是放弃的东西的价值" }),
+});
+check("AI 判分并更新掌握度", graded.status === 200 && graded.data.score === 2 && graded.data.card.box === 1, graded.data);
+check("判分后明天再复习", graded.data.card.due === false, graded.data.card.dueAt);
+check("判分给出错因", String(graded.data.feedback.reason || "").includes("适用条件"), graded.data.feedback);
+
+const weak = await jsonFetch("/learning-workbench/cards/schedule", {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ id: cardId, grade: 0 }),
+});
+check("自评不会后变薄弱且立刻到期", weak.status === 200 && weak.data.card.level === "weak" && weak.data.card.due === true, weak.data.card);
+
+const listAfter = await jsonFetch("/learning-workbench/cards?courseId=" + encodeURIComponent(courseId));
+check("统计包含薄弱数", listAfter.data.summary.weak === 1, listAfter.data.summary);
+
+const patched = await jsonFetch("/learning-workbench/cards", {
+  method: "PATCH",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ id: cardId, front: "机会成本（改）" }),
+});
+check("编辑卡片", patched.status === 200 && patched.data.card.front === "机会成本（改）", patched.data);
+
+const deletedCard = await jsonFetch("/learning-workbench/cards?id=" + encodeURIComponent(cardId), { method: "DELETE" });
+check("删除卡片", deletedCard.status === 200 && deletedCard.data.deleted, deletedCard.data);
+
+console.log("7) 清理");
 const cleanup = await jsonFetch("/learning-workbench/courses?id=" + encodeURIComponent(courseId), { method: "DELETE" });
 check("删除测试课程", cleanup.status === 200, cleanup.data);
 

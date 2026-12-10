@@ -67,7 +67,60 @@ function sumPages(items) {
 
 /* ---------------- 轻量 Markdown 渲染 ---------------- */
 
-function renderInline(text, prefix) {
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/* 把 Markdown 行内标记（**、`、链接）去掉，并记录每个字符在原文里的位置 */
+function plainProjection(text) {
+  const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
+  let plain = "";
+  const map = [];
+  let last = 0;
+  let match;
+  const push = (value, offset) => {
+    for (let i = 0; i < value.length; i += 1) {
+      plain += value[i];
+      map.push(offset + i);
+    }
+  };
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > last) push(text.slice(last, match.index), last);
+    const token = match[0];
+    if (token.startsWith("**")) push(token.slice(2, -2), match.index + 2);
+    else if (token.startsWith("`")) push(token.slice(1, -1), match.index + 1);
+    else {
+      const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
+      if (link) push(link[1], match.index + 1);
+      else push(token, match.index);
+    }
+    last = match.index + token.length;
+  }
+  if (last < text.length) push(text.slice(last), last);
+  return { plain, map };
+}
+
+/* 在纯文本里给批注找位置：忽略空白差异，只取第一次出现的片段 */
+function findMarkRanges(text, marks) {
+  const ranges = [];
+  if (!marks || marks.length === 0) return ranges;
+  const { plain, map } = plainProjection(text);
+  for (const mark of marks) {
+    const snippet = String(mark.text || "").trim();
+    if (snippet.length < 2) continue;
+    const pattern = new RegExp(escapeRegExp(snippet).replace(/\s+/g, "\\s+"));
+    const found = pattern.exec(plain);
+    if (!found) continue;
+    const start = map[found.index];
+    const end = map[found.index + found[0].length - 1] + 1;
+    if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+    if (ranges.some((range) => start < range.end && end > range.start)) continue;
+    ranges.push({ start, end, mark });
+  }
+  return ranges.sort((a, b) => a.start - b.start);
+}
+
+function inlineTokens(text, prefix) {
   const nodes = [];
   const pattern = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g;
   let lastIndex = 0;
@@ -96,8 +149,48 @@ function renderInline(text, prefix) {
   return nodes;
 }
 
+/* 把批注套在文字上：高亮、下划线、带备注的批注、便签图标 */
+function renderInline(text, prefix, marks, onMarkClick) {
+  const ranges = marks && marks.length ? findMarkRanges(text, marks) : [];
+  if (ranges.length === 0) return inlineTokens(text, prefix);
+  const nodes = [];
+  let cursor = 0;
+  ranges.forEach((range, index) => {
+    if (range.start > cursor) nodes.push(...inlineTokens(text.slice(cursor, range.start), prefix + "-p" + index));
+    const key = prefix + "-m" + index;
+    const mark = range.mark;
+    const body = text.slice(range.start, range.end);
+    if (mark.type === "underline") {
+      nodes.push(h("u", { key, className: "lwb-md-ul" }, body));
+    } else if (mark.type === "note") {
+      nodes.push(h("span", { key, className: "lwb-md-note", title: mark.comment || "" }, body));
+    } else if (mark.type === "sticky") {
+      nodes.push(
+        h("span", { key, className: "lwb-md-note" },
+          body,
+          h("button", {
+            className: "lwb-md-pin",
+            title: mark.comment || "查看便签",
+            onClick: (event) => {
+              event.preventDefault();
+              if (onMarkClick) onMarkClick(mark);
+            },
+          }, h(IconNote, { size: 11 })),
+        ),
+      );
+    } else {
+      nodes.push(h("mark", { key, className: "lwb-md-hl" }, body));
+    }
+    cursor = range.end;
+  });
+  if (cursor < text.length) nodes.push(...inlineTokens(text.slice(cursor), prefix + "-tail"));
+  return nodes;
+}
+
 function Markdown(props) {
   const source = String(props.text || "");
+  const marks = props.marks;
+  const onMarkClick = props.onMarkClick;
   const lines = source.replace(/\r\n/g, "\n").split("\n");
   const blocks = [];
   let index = 0;
@@ -127,7 +220,7 @@ function Markdown(props) {
     const heading = /^(#{1,4})\s+(.*)$/.exec(line);
     if (heading) {
       const level = heading[1].length;
-      blocks.push(h("h" + level, { key: "h-" + blocks.length }, renderInline(heading[2], "h-" + blocks.length)));
+      blocks.push(h("h" + level, { key: "h-" + blocks.length }, renderInline(heading[2], "h-" + blocks.length, marks, onMarkClick)));
       index += 1;
       continue;
     }
@@ -146,7 +239,7 @@ function Markdown(props) {
         quote.push(lines[index].replace(/^>\s?/, ""));
         index += 1;
       }
-      blocks.push(h("blockquote", { key: "q-" + blocks.length }, renderInline(quote.join(" "), "q-" + blocks.length)));
+      blocks.push(h("blockquote", { key: "q-" + blocks.length }, renderInline(quote.join(" "), "q-" + blocks.length, marks, onMarkClick)));
       continue;
     }
 
@@ -170,7 +263,7 @@ function Markdown(props) {
         h(
           "table",
           { key: "t-" + blocks.length },
-          h("thead", null, h("tr", null, header.map((cell, cellIndex) => h("th", { key: cellIndex }, renderInline(cell, "th" + cellIndex))))),
+          h("thead", null, h("tr", null, header.map((cell, cellIndex) => h("th", { key: cellIndex }, renderInline(cell, "th" + cellIndex, marks, onMarkClick))))),
           h(
             "tbody",
             null,
@@ -179,7 +272,7 @@ function Markdown(props) {
                 "tr",
                 { key: rowIndex },
                 header.map((_, cellIndex) =>
-                  h("td", { key: cellIndex }, renderInline(row[cellIndex] || "", "td" + rowIndex + "-" + cellIndex)),
+                  h("td", { key: cellIndex }, renderInline(row[cellIndex] || "", "td" + rowIndex + "-" + cellIndex, marks, onMarkClick)),
                 ),
               ),
             ),
@@ -208,7 +301,7 @@ function Markdown(props) {
         h(
           listTag,
           { key: keyBase },
-          items.map((item, itemIndex) => h("li", { key: itemIndex }, renderInline(item, keyBase + "-" + itemIndex))),
+          items.map((item, itemIndex) => h("li", { key: itemIndex }, renderInline(item, keyBase + "-" + itemIndex, marks, onMarkClick))),
         ),
       );
       continue;
@@ -231,7 +324,7 @@ function Markdown(props) {
       index += 1;
     }
     const text = paragraph.join(" ");
-    blocks.push(h("p", { key: "p-" + blocks.length }, renderInline(text, "p-" + blocks.length)));
+    blocks.push(h("p", { key: "p-" + blocks.length }, renderInline(text, "p-" + blocks.length, marks, onMarkClick)));
   }
 
   return h("div", { className: "lwb-markdown" }, blocks.length ? blocks : h("p", null, source));
@@ -580,6 +673,7 @@ function Reader(props) {
   const {
     doc, page, zoom, onPageChange, onZoomChange, onSelectionAsk, onSelectionQuote,
     onTextReady, onError, annotations, onCreateAnnotation, onUpdateAnnotation, onOpenNotes,
+    onSelectionCard,
   } = props;
 
   const [pdf, setPdf] = React.useState(null);
@@ -1025,6 +1119,7 @@ function Reader(props) {
             h("button", { className: "lwb-sel-btn", onClick: () => { addHighlight(selection); } }, "高亮"),
             h("button", { className: "lwb-sel-btn", onClick: () => { addUnderline(selection); } }, "下划线"),
             h("button", { className: "lwb-sel-btn", onClick: () => { setNoteTarget({ text: selection.text, page: selection.page || page, rects: selection.rects }); setNoteDraft(""); } }, "笔记"),
+            h("button", { className: "lwb-sel-btn", onClick: () => { onSelectionCard(selection.text); clearSelection(); } }, "存卡"),
             h("button", { className: "lwb-sel-btn", onClick: () => { onSelectionQuote(selection.text); clearSelection(); } }, "提问"),
           ),
         ),
@@ -1070,8 +1165,8 @@ const FORMAT_LABELS = { pdf: "PDF", docx: "DOCX", pptx: "PPTX", txt: "TXT", md: 
 
 function MarkdownReader(props) {
   const {
-    doc, onSelectionAsk, onSelectionQuote, annotations, onCreateAnnotation,
-    onOpenNotes, onNotify, jump,
+    doc, onSelectionAsk, onSelectionQuote, annotations, onCreateAnnotation, onUpdateAnnotation,
+    onOpenNotes, onNotify, jump, onSelectionCard,
   } = props;
   const [text, setText] = React.useState("");
   const [savedText, setSavedText] = React.useState("");
@@ -1235,18 +1330,42 @@ function MarkdownReader(props) {
 
   async function saveNote() {
     if (!noteTarget || noteBusy) return;
+    if (noteTarget.sticky && !noteDraft.trim()) return;
     setNoteBusy(true);
     try {
-      await createAnnotation(noteDraft.trim() ? "note" : "highlight", noteDraft.trim());
+      if (noteTarget.id) {
+        await onUpdateAnnotation({ id: noteTarget.id, comment: noteDraft.trim() });
+      } else {
+        await createAnnotation(
+          noteTarget.sticky ? "sticky" : noteDraft.trim() ? "note" : "highlight",
+          noteDraft.trim(),
+        );
+      }
       setNoteTarget(null);
       setNoteDraft("");
       clearSelection();
-      onNotify("笔记已保存");
+      onNotify(noteTarget.id ? "便签已更新" : "笔记已保存");
     } catch (err) {
       onNotify("保存笔记失败：" + (err && err.message ? err.message : String(err)));
     } finally {
       setNoteBusy(false);
     }
+  }
+
+  /* 点正文里的便签图标：查看 / 修改 */
+  function openSticky(mark) {
+    setNoteTarget({ id: mark.id, text: mark.text, sticky: true });
+    setNoteDraft(mark.comment || "");
+    setSelection(null);
+  }
+
+  function startSticky() {
+    if (!selection) {
+      onNotify("先选中一段文字，再点「便签」");
+      return;
+    }
+    setNoteTarget({ text: selection.text, sticky: true });
+    setNoteDraft("");
   }
 
   /* 点击笔记条目后，把原文滚到视野中央并闪一下 */
@@ -1292,6 +1411,12 @@ function MarkdownReader(props) {
       ),
       h("div", { className: "lwb-toolbar-group" },
         h("span", { className: "lwb-tiny" }, (editing ? draft : text).length + " 字"),
+        h("button", {
+          className: "lwb-icon-btn",
+          title: "先选中文字，再点这里贴一张便签",
+          disabled: editing,
+          onClick: startSticky,
+        }, h(IconNote, { size: 14 }), "便签"),
         h("button", {
           className: "lwb-icon-btn lwb-note-btn",
           title: "查看笔记与高亮",
@@ -1350,7 +1475,7 @@ function MarkdownReader(props) {
         ? h(
             "div",
             { ref: contentRef, className: "lwb-md-content lwb-answer" },
-            h(Markdown, { text }),
+            h(Markdown, { text, marks: annotations, onMarkClick: openSticky }),
           )
         : null,
       selection && !editing
@@ -1366,6 +1491,7 @@ function MarkdownReader(props) {
             h("button", { className: "lwb-sel-btn", onClick: addHighlight }, "高亮"),
             h("button", { className: "lwb-sel-btn", onClick: addUnderline }, "下划线"),
             h("button", { className: "lwb-sel-btn", onClick: () => { setNoteTarget({ text: selection.text }); setNoteDraft(""); } }, "笔记"),
+            h("button", { className: "lwb-sel-btn", onClick: () => { onSelectionCard(selection.text); clearSelection(); } }, "存卡"),
             h("button", { className: "lwb-sel-btn", onClick: () => { onSelectionQuote(selection.text); clearSelection(); } }, "提问"),
           )
         : null,
@@ -1373,7 +1499,7 @@ function MarkdownReader(props) {
     h(
       "div",
       { className: "lwb-reader-foot" },
-      h("span", null, editing ? "编辑模式 · 保存后 AI 会读到最新内容" : "Markdown 阅读 · 选中文字可提问、高亮、加下划线或记笔记"),
+      h("span", null, editing ? "编辑模式 · 保存后 AI 会读到最新内容" : "Markdown 阅读 · 选中文字可提问、高亮、下划线、记笔记；选中后点「便签」可贴便签"),
       h("span", null, FORMAT_LABELS[doc.format] || doc.format),
     ),
 
@@ -1385,8 +1511,8 @@ function MarkdownReader(props) {
       onCancel: () => { setNoteTarget(null); setNoteDraft(""); },
       onSave: saveNote,
       busy: noteBusy,
-      sticky: false,
-      editing: false,
+      sticky: Boolean(noteTarget.sticky),
+      editing: Boolean(noteTarget.id),
     }) : null,
   );
 }
@@ -1420,8 +1546,10 @@ const FREE_PROMPTS = [
 function ChatPanel(props) {
   const {
     messages, streaming, streamText, chatError, doc, page, model,
-    quote, onClearQuote, onSend, onStop, onClearChat, onQuick, onOpenKeyHelp, onSaveAnswer,
+    quote, onClearQuote, onSend, onStop, onClearChat, onQuick, onOpenKeyHelp,
+    onSaveAnswer, onSaveCard,
     width, onResizeStart, collapsed, onToggle, mode, onModeChange, scope, onScopeChange,
+    tab, onTabChange, dueCount,
   } = props;
 
   const [draft, setDraft] = React.useState("");
@@ -1475,6 +1603,14 @@ function ChatPanel(props) {
         ),
       ),
       h("div", { className: "lwb-row" },
+        h("button", {
+          className: "lwb-icon-btn",
+          title: "掌握情况与今日复习",
+          onClick: () => onTabChange("cards"),
+        },
+          h(IconNote, { size: 14 }),
+          dueCount ? h("span", { className: "lwb-note-count" }, String(dueCount)) : null,
+        ),
         h("button", {
           className: "lwb-icon-btn",
           title: "清空当前资料的对话",
@@ -1538,9 +1674,14 @@ function ChatPanel(props) {
                 ? h("div", { className: "lwb-answer-actions" },
                   h("button", {
                     className: "lwb-mini-btn",
+                    title: "把这条回答存成一张知识卡，进入掌握清单",
+                    onClick: () => onSaveCard(message),
+                  }, "＋ 存为知识卡"),
+                  h("button", {
+                    className: "lwb-mini-btn",
                     title: "把这条回答存进本资料的笔记",
                     onClick: () => onSaveAnswer(message),
-                  }, "＋ 存为笔记"),
+                  }, "存为笔记"),
                 )
                 : null,
             ),
@@ -1643,8 +1784,8 @@ function ChatPanel(props) {
 
 function NotesDrawer(props) {
   const {
-    doc, annotations, notes, onJump, onDelete, onDeleteNote, onClose, onRefresh,
-    onSummarize, summarizing,
+    doc, annotations, notes, onJump, onDelete, onDeleteNote, onCardFromNote, onCardFromAnnotation,
+    onClose, onRefresh, onSummarize, summarizing,
   } = props;
   const isPdf = Boolean(doc && doc.format === "pdf");
   const list = (annotations || [])
@@ -1684,6 +1825,7 @@ function NotesDrawer(props) {
               h("span", { className: "lwb-ellipsis", title: note.title }, note.title),
               h("div", { className: "lwb-row" },
                 h("span", null, sourceLabel(note)),
+                h("button", { className: "lwb-mini-btn", title: "把这条笔记变成一张知识卡", onClick: () => onCardFromNote(note) }, "存卡"),
                 h("button", { className: "lwb-icon-btn", title: "删除这条笔记", onClick: () => onDeleteNote(note) }, h(IconTrash)),
               ),
             ),
@@ -1701,6 +1843,7 @@ function NotesDrawer(props) {
             h("div", { className: "lwb-note-meta" },
               h("span", null, (isPdf ? "第 " + item.page + " 页" : "摘录") + " · " + typeLabel(item.type)),
               h("div", { className: "lwb-row" },
+                h("button", { className: "lwb-mini-btn", title: "把这段批注存成知识卡", onClick: () => onCardFromAnnotation(item) }, "存卡"),
                 h("button", { className: "lwb-mini-btn", title: "定位原文", onClick: () => onJump(item) }, "定位"),
                 h("button", { className: "lwb-icon-btn", title: "删除", onClick: () => onDelete(item) }, h(IconTrash)),
               ),
@@ -1710,6 +1853,230 @@ function NotesDrawer(props) {
           )),
       ),
     ),
+  );
+}
+
+/* ---------------- 掌握情况与测验 ---------------- */
+
+const CARD_LEVELS = {
+  new: { label: "未学", color: "#8b8b8b" },
+  learning: { label: "在学", color: "#5b7f9e" },
+  familiar: { label: "熟悉", color: "#6f8f7a" },
+  mastered: { label: "掌握", color: "#3f7a52" },
+  weak: { label: "薄弱", color: "#c05c4a" },
+};
+
+function dueLabel(card) {
+  if (!card.due) {
+    const at = Date.parse(card.dueAt || "");
+    if (!Number.isFinite(at)) return "待复习";
+    const days = Math.max(1, Math.round((at - Date.now()) / 86400000));
+    return days + " 天后复习";
+  }
+  return "今天该复习";
+}
+
+function CardItem(props) {
+  const { card, onQuiz, onDelete, onUpdate, busy } = props;
+  const [editing, setEditing] = React.useState(false);
+  const [front, setFront] = React.useState(card.front);
+  const [back, setBack] = React.useState(card.back);
+  React.useEffect(() => {
+    setFront(card.front);
+    setBack(card.back);
+  }, [card.id, card.front, card.back]);
+  const level = CARD_LEVELS[card.level] || CARD_LEVELS.new;
+
+  return h("div", { className: "lwb-card" + (editing ? " is-editing" : "") },
+    h("div", { className: "lwb-card-head" },
+      h("span", { className: "lwb-card-badge", style: { color: level.color, borderColor: level.color } },
+        level.label,
+        card.lapses ? " · 错 " + card.lapses : "",
+      ),
+      h("span", { className: "lwb-tiny" }, dueLabel(card)),
+    ),
+    editing
+      ? h(Fragment, null,
+        h("input", {
+          className: "lwb-input",
+          value: front,
+          maxLength: 300,
+          placeholder: "卡片正面：概念或问题",
+          onChange: (event) => setFront(event.target.value),
+        }),
+        h("textarea", {
+          className: "lwb-textarea lwb-card-edit",
+          value: back,
+          rows: 4,
+          maxLength: 4000,
+          onChange: (event) => setBack(event.target.value),
+        }),
+        h("div", { className: "lwb-row lwb-card-actions" },
+          h("button", { className: "lwb-btn", onClick: () => { setEditing(false); setFront(card.front); setBack(card.back); } }, "取消"),
+          h("button", {
+            className: "lwb-btn lwb-btn-primary",
+            disabled: !back.trim(),
+            onClick: () => { onUpdate(card, { front: front.trim(), back: back.trim() }); setEditing(false); },
+          }, "保存"),
+        ),
+      )
+      : h(Fragment, null,
+        h("div", { className: "lwb-card-front" }, card.front || "（无标题）"),
+        h("div", { className: "lwb-card-back" }, card.back),
+        h("div", { className: "lwb-row lwb-card-actions" },
+          h("button", { className: "lwb-mini-btn", disabled: busy, onClick: () => onQuiz(card) }, "测一测"),
+          h("button", { className: "lwb-mini-btn", onClick: () => setEditing(true) }, "编辑"),
+          h("button", { className: "lwb-icon-btn", title: "删除这张卡", onClick: () => onDelete(card) }, h(IconTrash)),
+        ),
+      ),
+  );
+}
+
+function QuizView(props) {
+  const { quiz, onAnswer, onSubmit, onSelfGrade, onClose, onNext } = props;
+  const card = quiz.card;
+  if (!card) return null;
+  const score = quiz.result ? quiz.result.score : null;
+  return h("div", { className: "lwb-quiz" },
+    h("div", { className: "lwb-quiz-head" },
+      h("span", { className: "lwb-caption" }, quiz.phase === "done" ? "小测结果" : "小测中"),
+      h("button", { className: "lwb-icon-btn", title: "退出小测", onClick: onClose }, h(IconClose)),
+    ),
+    h("div", { className: "lwb-quiz-front" }, card.front),
+    quiz.phase === "loading"
+      ? h("p", { className: "lwb-hint" }, h(Spinner), " 正在出题…")
+      : null,
+    quiz.phase !== "done" && quiz.question
+      ? h(Fragment, null,
+        h("div", { className: "lwb-quiz-question" }, quiz.question),
+        h("textarea", {
+          className: "lwb-textarea lwb-quiz-answer",
+          rows: 4,
+          maxLength: 4000,
+          placeholder: "用你自己的话回答（答不上来就直接写不会，也是一种诚实）",
+          value: quiz.answer || "",
+          onChange: (event) => onAnswer(event.target.value),
+          onKeyDown: (event) => {
+            if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) onSubmit();
+          },
+        }),
+        quiz.error ? h("p", { className: "lwb-error-text" }, quiz.error) : null,
+        h("div", { className: "lwb-row lwb-quiz-actions" },
+          h("button", { className: "lwb-btn lwb-btn-primary", disabled: quiz.busy || !(quiz.answer || "").trim(), onClick: onSubmit }, quiz.busy ? "判分中…" : "提交给 AI 判分"),
+        ),
+        h("div", { className: "lwb-quiz-self" },
+          h("span", { className: "lwb-tiny" }, "或者自评："),
+          [0, 1, 2, 3].map((grade) => h("button", {
+            key: grade,
+            className: "lwb-mini-btn",
+            onClick: () => onSelfGrade(card, grade),
+          }, ["完全不会", "有印象", "基本会", "很熟"][grade])),
+        ),
+      )
+      : null,
+    quiz.phase === "done" && quiz.result
+      ? h("div", { className: "lwb-quiz-result" },
+        h("div", { className: "lwb-quiz-score" + (score >= 2 ? " is-good" : " is-bad") },
+          ["还不对", "有误解", "基本正确", "理解得不错"][score] || "已记录"),
+        quiz.result.feedback && quiz.result.feedback.reason
+          ? h("p", { className: "lwb-quiz-reason" }, quiz.result.feedback.reason)
+          : null,
+        quiz.result.feedback && quiz.result.feedback.advice
+          ? h("p", { className: "lwb-hint" }, "建议：" + quiz.result.feedback.advice)
+          : null,
+        h("div", { className: "lwb-row lwb-quiz-actions" },
+          h("button", { className: "lwb-btn lwb-btn-outline", onClick: onClose }, "结束"),
+          h("button", { className: "lwb-btn lwb-btn-primary", onClick: onNext }, "下一张"),
+        ),
+      )
+      : null,
+  );
+}
+
+function CardsPanel(props) {
+  const {
+    cards, summary, filter, onFilter, quiz, busy,
+    onQuiz, onSelfGrade, onDelete, onUpdate, onAnswer, onSubmit, onNext, onCloseQuiz,
+    onStartReview, width, onResizeStart, collapsed, onToggle, onSwitchChat,
+  } = props;
+
+  if (collapsed) {
+    return h("aside", { className: "lwb-chat lwb-chat-collapsed" },
+      h("button", { className: "lwb-icon-btn", title: "展开掌握情况", onClick: onToggle }, h(IconNote, { size: 16 })),
+    );
+  }
+
+  const visible = (cards || []).filter((card) => {
+    if (filter === "due") return card.due;
+    if (filter === "weak") return card.level === "weak";
+    return true;
+  });
+
+  return h("aside", { className: "lwb-chat", style: { width } },
+    h("div", { className: "lwb-chat-head" },
+      h("div", { className: "lwb-chat-title" },
+        h("span", { className: "lwb-chat-mark" }, h(IconNote, { size: 14 })),
+        h("div", null,
+          h("div", { className: "lwb-chat-name" }, "掌握情况"),
+          h("div", { className: "lwb-tiny" },
+            "共 " + summary.total + " 张 · 待复习 " + summary.due + " · 薄弱 " + summary.weak),
+        ),
+      ),
+      h("div", { className: "lwb-row" },
+        h("button", { className: "lwb-icon-btn", title: "回到讲解", onClick: onSwitchChat }, h(IconSpark, { size: 14 })),
+        h("button", { className: "lwb-icon-btn", title: "收起", onClick: onToggle }, h(IconRight)),
+      ),
+    ),
+
+    h("div", { className: "lwb-card-filters" },
+      [
+        { key: "all", label: "全部 " + summary.total },
+        { key: "due", label: "待复习 " + summary.due },
+        { key: "weak", label: "薄弱 " + summary.weak },
+      ].map((item) => h("button", {
+        key: item.key,
+        className: "lwb-mode" + (filter === item.key ? " is-active" : ""),
+        onClick: () => onFilter(item.key),
+      }, item.label)),
+      h("button", {
+        className: "lwb-mini-btn lwb-review-start",
+        disabled: !(summary.due || summary.weak),
+        title: "从待复习和薄弱的卡片开始小测",
+        onClick: onStartReview,
+      }, "开始复习"),
+    ),
+
+    h("div", { className: "lwb-cards-scroll" },
+      quiz
+        ? h(QuizView, {
+          quiz,
+          onAnswer,
+          onSubmit,
+          onSelfGrade,
+          onClose: onCloseQuiz,
+          onNext,
+        })
+        : null,
+
+      !quiz && visible.length === 0
+        ? h("div", { className: "lwb-chat-empty" },
+          h("div", { className: "lwb-empty-icon" }, h(IconNote, { size: 22 })),
+          h("p", { className: "lwb-empty-title" }, filter === "all" ? "还没有知识卡" : "这里暂时是空的"),
+          h("p", { className: "lwb-hint" }, "阅读时选中文字点「存卡」，或把 AI 回答「存为知识卡」，它们就会出现在这里，并记录你的掌握程度。"),
+        )
+        : null,
+
+      !quiz && visible.map((card) => h(CardItem, {
+        key: card.id,
+        card,
+        busy,
+        onQuiz,
+        onDelete,
+        onUpdate,
+      })),
+    ),
+
+    h("div", { className: "lwb-resize-hit", onPointerDown: onResizeStart, title: "拖动调整宽度" }),
   );
 }
 
@@ -1735,6 +2102,18 @@ function WorkbenchPage() {
   const [notesBusy, setNotesBusy] = React.useState(false);
   const [notesOpen, setNotesOpen] = React.useState(false);
   const [jump, setJump] = React.useState(null);
+  const [tab, setTab] = React.useState(() => {
+    try {
+      return localStorage.getItem("alw.tab") === "cards" ? "cards" : "chat";
+    } catch {
+      return "chat";
+    }
+  });
+  const [cards, setCards] = React.useState([]);
+  const [cardSummary, setCardSummary] = React.useState({ total: 0, due: 0, weak: 0, mastered: 0 });
+  const [cardFilter, setCardFilter] = React.useState("all");
+  const [quiz, setQuiz] = React.useState(null);
+  const [cardsBusy, setCardsBusy] = React.useState(false);
   const [scope, setScope] = React.useState(() => {
     try {
       return localStorage.getItem("alw.scope") === "document" ? "document" : "page";
@@ -1848,10 +2227,11 @@ function WorkbenchPage() {
     try {
       localStorage.setItem("alw.mode", mode);
       localStorage.setItem("alw.scope", scope);
+      localStorage.setItem("alw.tab", tab);
     } catch {
       /* ignore */
     }
-  }, [mode, scope]);
+  }, [mode, scope, tab]);
 
   const loadAnnotations = React.useCallback(async (nextDocId) => {
     if (!nextDocId) {
@@ -1887,6 +2267,195 @@ function WorkbenchPage() {
     setNotesOpen(false);
     setJump(null);
   }, [docId, courseId, loadAnnotations, loadNotes]);
+
+  const loadCards = React.useCallback(async (nextCourseId) => {
+    if (!nextCourseId) {
+      setCards([]);
+      setCardSummary({ total: 0, due: 0, weak: 0, mastered: 0 });
+      return;
+    }
+    try {
+      const data = await request("cards?courseId=" + encodeURIComponent(nextCourseId));
+      setCards(data.cards || []);
+      setCardSummary(data.summary || { total: 0, due: 0, weak: 0, mastered: 0 });
+    } catch {
+      setCards([]);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    loadCards(courseId);
+    setQuiz(null);
+  }, [courseId, loadCards]);
+
+  async function createCard(payload) {
+    if (!courseId) {
+      notify("先选一门课程，知识卡会按课程归档。");
+      return null;
+    }
+    try {
+      const data = await request("cards", {
+        method: "POST",
+        body: JSON.stringify({
+          ...payload,
+          courseId,
+          documentId: payload.documentId === undefined ? docId : payload.documentId,
+          page: payload.page === undefined ? page : payload.page,
+        }),
+      });
+      await loadCards(courseId);
+      notify("已存入掌握清单");
+      return data.card;
+    } catch (error) {
+      notify("存卡失败：" + error.message);
+      return null;
+    }
+  }
+
+  function saveCardSelection(text) {
+    const clean = String(text || "").trim();
+    if (!clean) return null;
+    return createCard({
+      front: clean.replace(/\s+/g, " ").slice(0, 80),
+      back: clean,
+      sourceText: clean,
+    });
+  }
+
+  function saveCardAnswer(message) {
+    const index = messages.findIndex((item) => item.id === message.id);
+    const previous = index > 0 ? [...messages.slice(0, index)].reverse().find((item) => item.role === "user") : null;
+    const question = previous && previous.content ? String(previous.content) : "";
+    return createCard({
+      front: question ? question.replace(/\s+/g, " ").slice(0, 120) : String(message.content).replace(/\s+/g, " ").slice(0, 80),
+      back: String(message.content),
+      sourceText: previous && previous.selectedText ? String(previous.selectedText) : "",
+      page: previous && previous.page ? previous.page : null,
+    });
+  }
+
+  function cardFromNote(note) {
+    if (!note) return null;
+    const back = String(note.content || "").trim();
+    return createCard({
+      front: String(note.title || back).replace(/\s+/g, " ").slice(0, 80),
+      back: back || String(note.title || ""),
+      sourceText: "",
+      page: note.page || null,
+      documentId: note.documentId || docId,
+      noteId: note.id,
+    });
+  }
+
+  function cardFromAnnotation(item) {
+    if (!item) return null;
+    const back = [item.text, item.comment].filter(Boolean).join("\n\n");
+    return createCard({
+      front: String(item.comment || item.text || "").replace(/\s+/g, " ").slice(0, 80),
+      back,
+      sourceText: item.text || "",
+      page: item.page || null,
+      documentId: item.documentId || docId,
+    });
+  }
+
+  async function startQuiz(card) {
+    if (!card) return;
+    setTab("cards");
+    setQuiz({ card, question: "", answer: "", phase: "loading", busy: false, error: null, result: null });
+    try {
+      const data = await request("cards/quiz", {
+        method: "POST",
+        body: JSON.stringify({ id: card.id }),
+      });
+      setQuiz((prev) => (prev && prev.card.id === card.id ? { ...prev, question: data.question || "", phase: "asking" } : prev));
+    } catch (error) {
+      setQuiz((prev) =>
+        prev && prev.card.id === card.id
+          ? { ...prev, phase: "asking", error: "出题失败：" + error.message + "（可以直接自评）" }
+          : prev,
+      );
+    }
+  }
+
+  async function submitQuizAnswer() {
+    if (!quiz || quiz.phase !== "asking" || !String(quiz.answer || "").trim()) return;
+    setQuiz((prev) => ({ ...prev, busy: true, error: null }));
+    try {
+      const data = await request("cards/grade", {
+        method: "POST",
+        body: JSON.stringify({ id: quiz.card.id, question: quiz.question, answer: quiz.answer }),
+      });
+      setQuiz((prev) => ({
+        ...prev,
+        busy: false,
+        phase: "done",
+        result: { score: data.score, feedback: data.feedback },
+      }));
+      await loadCards(courseId);
+    } catch (error) {
+      setQuiz((prev) => ({
+        ...prev,
+        busy: false,
+        error: "判分失败：" + error.message + "（可以先自评）",
+      }));
+    }
+  }
+
+  async function selfGradeCard(card, grade) {
+    if (!card) return;
+    try {
+      await request("cards/schedule", {
+        method: "POST",
+        body: JSON.stringify({ id: card.id, grade }),
+      });
+      await loadCards(courseId);
+      if (quiz && quiz.card.id === card.id) {
+        setQuiz((prev) => ({
+          ...prev,
+          busy: false,
+          phase: "done",
+          result: { score: grade, feedback: { verdict: "已按自评记录", reason: "", advice: "" } },
+        }));
+      } else {
+        notify("已记录：" + ["完全不会", "有印象", "基本会", "很熟"][grade]);
+      }
+    } catch (error) {
+      notify("记录失败：" + error.message);
+    }
+  }
+
+  async function nextQuizCard() {
+    const pool = cards.filter((card) => (card.due || card.level === "weak") && (!quiz || card.id !== quiz.card.id));
+    if (pool.length === 0) {
+      setQuiz(null);
+      notify("暂时没有待测的卡片，先去读点东西吧。");
+      return;
+    }
+    await startQuiz(pool[0]);
+  }
+
+  async function updateCard(card, patch) {
+    try {
+      await request("cards", {
+        method: "PATCH",
+        body: JSON.stringify({ id: card.id, ...patch }),
+      });
+      await loadCards(courseId);
+    } catch (error) {
+      notify("保存失败：" + error.message);
+    }
+  }
+
+  async function deleteCard(card) {
+    if (!window.confirm("删除这张知识卡？掌握记录也会一起删除。")) return;
+    try {
+      await request("cards?id=" + encodeURIComponent(card.id), { method: "DELETE" });
+      await loadCards(courseId);
+    } catch (error) {
+      notify("删除失败：" + error.message);
+    }
+  }
 
   async function createAnnotation(payload) {
     if (!docId) throw new Error("请先打开一份资料");
@@ -2289,11 +2858,13 @@ function WorkbenchPage() {
               doc,
               annotations,
               onCreateAnnotation: createAnnotation,
+              onUpdateAnnotation: updateAnnotation,
               onOpenNotes: () => setNotesOpen(true),
               onNotify: notify,
               jump,
               onSelectionAsk: askSelection,
               onSelectionQuote: (text) => { setQuote(text); setRightCollapsed(false); },
+              onSelectionCard: saveCardSelection,
             })
           : h(Reader, {
               doc,
@@ -2307,6 +2878,7 @@ function WorkbenchPage() {
               onZoomChange: setZoom,
               onSelectionAsk: askSelection,
               onSelectionQuote: (text) => { setQuote(text); setRightCollapsed(false); },
+              onSelectionCard: saveCardSelection,
               onTextReady,
               onError: notify,
             }),
@@ -2317,6 +2889,8 @@ function WorkbenchPage() {
           onJump: jumpToAnnotation,
           onDelete: removeAnnotation,
           onDeleteNote: deleteNote,
+          onCardFromNote: cardFromNote,
+          onCardFromAnnotation: cardFromAnnotation,
           onClose: () => setNotesOpen(false),
           onRefresh: () => {
             loadAnnotations(docId);
@@ -2327,25 +2901,48 @@ function WorkbenchPage() {
         }) : null,
       ),
 
-      h(ChatPanel, {
-        messages, streaming, streamText, chatError, doc, page, model,
-        quote,
-        onClearQuote: () => setQuote(""),
-        onSend: (question, intent) => sendQuestion(question, intent, ""),
-        onStop: stop,
-        onClearChat: clearChat,
-        onQuick: quick,
-        onSaveAnswer: saveAnswer,
-        mode,
-        onModeChange: setMode,
-        scope,
-        onScopeChange: setScope,
-        onOpenKeyHelp: () => notify("模型由 Harness 的默认模型设置提供，请在 Harness 设置的 Models 中选择可用模型。"),
-        width: rightWidth,
-        onResizeStart: startResize("right"),
-        collapsed: rightCollapsed,
-        onToggle: () => setRightCollapsed((value) => !value),
-      }),
+      tab === "cards"
+        ? h(CardsPanel, {
+            cards, summary: cardSummary, filter: cardFilter, onFilter: setCardFilter,
+            quiz, busy: cardsBusy,
+            onQuiz: startQuiz,
+            onSelfGrade: selfGradeCard,
+            onDelete: deleteCard,
+            onUpdate: updateCard,
+            onStartReview: nextQuizCard,
+            onAnswer: (value) => setQuiz((prev) => (prev ? { ...prev, answer: value } : prev)),
+            onSubmit: submitQuizAnswer,
+            onNext: nextQuizCard,
+            onCloseQuiz: () => setQuiz(null),
+            width: rightWidth,
+            onResizeStart: startResize("right"),
+            collapsed: rightCollapsed,
+            onToggle: () => setRightCollapsed((value) => !value),
+            onSwitchChat: () => setTab("chat"),
+          })
+        : h(ChatPanel, {
+            messages, streaming, streamText, chatError, doc, page, model,
+            quote,
+            onClearQuote: () => setQuote(""),
+            onSend: (question, intent) => sendQuestion(question, intent, ""),
+            onStop: stop,
+            onClearChat: clearChat,
+            onQuick: quick,
+            onSaveAnswer: saveAnswer,
+            onSaveCard: saveCardAnswer,
+            mode,
+            onModeChange: setMode,
+            scope,
+            onScopeChange: setScope,
+            tab,
+            onTabChange: setTab,
+            dueCount: cardSummary.due,
+            onOpenKeyHelp: () => notify("模型由 Harness 的默认模型设置提供，请在 Harness 设置的 Models 中选择可用模型。"),
+            width: rightWidth,
+            onResizeStart: startResize("right"),
+            collapsed: rightCollapsed,
+            onToggle: () => setRightCollapsed((value) => !value),
+          }),
     ),
 
     toast ? h("div", { className: "lwb-toast" }, toast) : null,
@@ -2523,6 +3120,12 @@ const CSS = `
 .lwb-note-card{border:1px solid var(--dsw-alias-border-l1);border-radius:9px;background:var(--dsw-alias-bg-base);overflow:hidden}
 .lwb-note-card-head{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 8px;font-size:10.5px;color:var(--dsw-alias-label-secondary);border-bottom:1px dashed var(--dsw-alias-border-l1)}
 .lwb-note-card-body{padding:7px 9px;font-size:12px;line-height:1.7;max-height:240px;overflow:auto}
+/* Markdown 正文里的批注标记 */
+.lwb-md-hl{background:color-mix(in srgb,#e0b95c 45%,transparent);color:inherit;border-radius:2px;padding:0 1px}
+.lwb-md-ul{text-decoration:underline;text-decoration-color:#5b7f9e;text-decoration-thickness:2px;text-underline-offset:3px;color:inherit}
+.lwb-md-note{border-bottom:1px dashed color-mix(in srgb,var(--dsw-alias-brand-primary) 65%,transparent);cursor:help}
+.lwb-md-pin{appearance:none;display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;margin:0 2px;padding:0;border-radius:999px;border:1px solid var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 16%,transparent);color:var(--dsw-alias-brand-primary);cursor:pointer;vertical-align:-3px}
+.lwb-md-pin:hover{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 32%,transparent)}
 .lwb-note-btn{gap:4px}
 .lwb-note-count{font-size:10px;min-width:15px;height:15px;line-height:15px;text-align:center;border-radius:999px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary);padding:0 4px}
 .lwb-main{position:relative}
@@ -2560,6 +3163,35 @@ const CSS = `
 .lwb-composer-actions{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .lwb-jump-flash{animation:lwb-flash 1.8s ease-out}
 @keyframes lwb-flash{0%{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 28%,transparent)}100%{background:transparent}}
+.lwb-selection-bar{max-width:min(94%,560px);overflow-x:auto;overflow-y:hidden}
+
+/* 掌握情况 / 知识卡 */
+.lwb-card-filters{flex:none;display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:7px 10px;border-bottom:1px solid var(--dsw-alias-border-l1)}
+.lwb-review-start{margin-left:auto;border:1px solid var(--dsw-alias-border-l2);border-radius:999px;padding:2px 9px}
+.lwb-review-start:disabled{opacity:.45;cursor:not-allowed}
+.lwb-cards-scroll{flex:1;min-height:0;overflow:auto;padding:10px 10px 16px;display:flex;flex-direction:column;gap:8px}
+.lwb-card{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-base);padding:8px 10px;display:flex;flex-direction:column;gap:4px}
+.lwb-card.is-editing{gap:6px}
+.lwb-card-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.lwb-card-badge{font-size:10px;line-height:1;border:1px solid currentColor;border-radius:999px;padding:2px 6px;opacity:.9}
+.lwb-card-front{font-size:12.5px;font-weight:600;line-height:1.55;word-break:break-word}
+.lwb-card-back{font-size:12px;line-height:1.65;color:var(--dsw-alias-label-secondary);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap}
+.lwb-card-actions{justify-content:flex-end;margin-top:2px;gap:2px}
+.lwb-card-edit{min-height:76px;max-height:180px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;padding:6px 8px}
+
+/* 小测 */
+.lwb-quiz{border:1px solid var(--dsw-alias-border-l2);border-radius:11px;padding:10px;background:var(--dsw-alias-bg-base);display:flex;flex-direction:column;gap:7px}
+.lwb-quiz-head{display:flex;align-items:center;justify-content:space-between}
+.lwb-quiz-front{font-size:13px;font-weight:600;line-height:1.55}
+.lwb-quiz-question{border-left:2px solid var(--dsw-alias-brand-primary);padding:2px 0 2px 8px;font-size:12.5px;line-height:1.7;color:var(--dsw-alias-label-primary)}
+.lwb-quiz-answer{min-height:76px;max-height:180px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;padding:6px 8px}
+.lwb-quiz-actions{justify-content:flex-end;gap:4px}
+.lwb-quiz-self{display:flex;align-items:center;gap:2px;flex-wrap:wrap;border-top:1px dashed var(--dsw-alias-border-l1);padding-top:6px}
+.lwb-quiz-result{display:flex;flex-direction:column;gap:5px}
+.lwb-quiz-score{font-size:13px;font-weight:600;border-radius:8px;padding:5px 9px;border:1px solid var(--dsw-alias-border-l2)}
+.lwb-quiz-score.is-good{color:var(--dsw-alias-state-success-primary,#3f7a52);border-color:currentColor;background:color-mix(in srgb,currentColor 10%,transparent)}
+.lwb-quiz-score.is-bad{color:var(--dsw-alias-state-warning-primary,#c08a2c);border-color:currentColor;background:color-mix(in srgb,currentColor 10%,transparent)}
+.lwb-quiz-reason{margin:0;font-size:12px;line-height:1.65;color:var(--dsw-alias-label-primary);white-space:pre-wrap}
 `;
 
 /* ---------------- 插件导出 ---------------- */

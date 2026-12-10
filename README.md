@@ -1,8 +1,8 @@
-# 学习工作台 · Learning Workbench
+# 学习工作台 · AI 伴读 / Learning Workbench
 
-一个 DeepSeek Harness（DSH）插件：在左侧栏增加「学习工作台」，按课程管理 PDF / DOCX / PPTX / TXT / Markdown 资料，阅读时选中文字直接向 AI 助教提问。
+一个 DeepSeek Harness（DSH）插件：在左侧栏增加「学习工作台」。它不只是「带资料的问答」——你的高亮、笔记、知识卡和答题记录才是主数据，AI 围绕它们讲解、出题、判分，并记录你哪里没掌握。
 
-A DSH plugin that adds a study workbench page: manage course materials, read PDFs in place, convert DOCX/PPTX/TXT/Markdown to Markdown, and ask the AI tutor about selected text.
+A DSH plugin that turns the sidebar into an AI study companion: your highlights, notes, knowledge cards and quiz history are the primary data; the AI explains around them, quizzes you, grades your answers, and tracks what you have not mastered.
 
 ## 功能 / Features
 
@@ -11,14 +11,17 @@ A DSH plugin that adds a study workbench page: manage course materials, read PDF
 - PDF 原样阅读：翻页、页码跳转、缩放、适合宽度
 - 其他格式通过 [MarkItDown](https://github.com/microsoft/markitdown) 转成 Markdown 阅读（PPTX 保留「幻灯片 N」）
 - Markdown 资料可直接在页面内编辑、文末追加并保存（不改动上传的原文件）
-- 选中文字快捷操作：解释 / 总结 / 高亮 / 下划线 / 记笔记 / 提问
+- 选中文字快捷操作：解释 / 总结 / 高亮 / 下划线 / 记笔记 / 存卡 / 提问
 - 高亮、下划线与批注按页保存，右侧「笔记」可一键定位回原文
-- 便利贴：点工具栏「便签」后，在页面任意位置点一下即可贴一张便签，点便签图标可再查看和修改
-- AI 回答一键「存为笔记」，可与批注一起「汇总成章节笔记」
+- 便利贴：点工具栏「便签」后，在页面任意位置点一下即可贴一张便签
+- AI 回答一键「存为知识卡」或「存为笔记」，可与批注一起「汇总成章节笔记」
+- **知识卡与掌握度**：一张卡 = 一个要掌握的概念；状态分 未学 / 在学 / 熟悉 / 掌握 / 薄弱，记录错误次数
+- **AI 出题判分**：卡片「测一测」→ AI 针对这张卡出考理解的题 → 你用自己的话回答 → AI 判 0–3 分并给出错因和下一步建议，自动更新掌握度；也可直接自评
+- **间隔复习**：完全不会立刻回到待复习，有印象明天再见，基本会/很熟按间隔递增（简化 SM-2）；「开始复习」从待复习与薄弱里依次抽卡
 - 三种回答模式：只用资料 / 资料+补充（默认）/ 自由讲解；没有资料也能直接问
 - 「整本资料」开关：长文档按页均匀抽样进上下文，适合串联全书知识点
 - 流式 AI 回答，优先引用课程资料并标注文件名与页码（幻灯片）
-- 阅读进度、课程、资料、对话、笔记持久化在本机
+- 阅读进度、课程、资料、对话、笔记、知识卡与答题记录持久化在本机
 - 底部状态与错误提示；PDF 渲染失败可打开原始文件
 
 ## 安装 / Install
@@ -44,19 +47,20 @@ python -m pip install "markitdown[pdf,docx,pptx]"
 
 1. 打开「学习工作台」，新建课程。
 2. 上传资料：PDF 保持原版式；DOCX / PPTX / TXT / MD 自动转 Markdown。
-3. 阅读时选中文字，使用「解释 / 总结 / 高亮 / 下划线 / 笔记 / 提问」；也可在右侧直接提问。
-4. 想贴便签：点工具栏「便签」，再点页面任意位置，写下内容即可；点页面上的便签图标可再看或改。
-5. AI 回答下方有「＋ 存为笔记」；打开「笔记」面板可「汇总成章节笔记」（AI 把该资料的批注和笔记整理成一份结构化笔记）。
-6. 输入框上方选择回答模式：**只用资料** 只在资料里找依据；**资料+补充** 优先引用资料并用专业知识补充；**自由讲解** 不依赖资料。旁边的 **整本资料** 开关会让 AI 读整份文档，适合串联章节。
-7. Markdown 资料可点工具栏「编辑」直接修改或用「追加」在文末补内容，保存后 AI 读到的是最新内容。
-8. 对话、批注、笔记与进度会自动保存。
+3. 阅读时选中文字，使用「解释 / 总结 / 高亮 / 下划线 / 笔记 / 存卡 / 提问」；也可在右侧直接提问。
+4. 右栏「讲解」里提问；右上角带数字的图标切到「掌握」。
+5. 在「掌握」里点「测一测」：AI 出题，你回答，它判分并告诉你错在哪；也可以直接自评。
+6. 点「开始复习」依次复习待复习与薄弱的卡片；卡片状态会随答题自动变化。
+7. 输入框上方选择回答模式：**只用资料** 只在资料里找依据；**资料+补充** 优先引用资料并用专业知识补充；**自由讲解** 不依赖资料。旁边的 **整本资料** 开关会让 AI 读整份文档，适合串联章节。
+8. Markdown 资料可点工具栏「编辑」直接修改或用「追加」在文末补内容，保存后 AI 读到的是最新内容。
+9. 对话、批注、笔记、知识卡与进度会自动保存。
 
 ## 数据位置 / Data
 
 - Windows：`%USERPROFILE%\.dsh\learning-workbench\`
 - macOS / Linux：`~/.dsh/learning-workbench/`
 
-包含 `state.json`、原始文件、PDF 页面文本与 Markdown 解析结果。卸载插件不会删除这些数据。
+包含 `state.json`（课程、对话、笔记、知识卡与答题记录）、原始文件、PDF 页面文本与 Markdown 解析结果。卸载插件不会删除这些数据。
 
 ## 开发 / Development
 
@@ -67,12 +71,21 @@ node build.mjs     # 生成 client.js 并复制 PDF worker
 
 源码在 `src/client-app.jsx`，Host 半在 `index.js`。`client.js` 是构建产物，安装时不会执行构建，所以修改源码后需要重新运行 `node build.mjs` 并提交 `client.js`。
 
+冒烟测试（不碰真实数据）：
+
+```bash
+node scripts/smoke-modes.mjs       # 后端接口：模式、整本上下文、知识卡、判分、调度
+node scripts/smoke-client-dom.mjs  # 前端渲染：讲解面板 + 掌握面板
+```
+
 ## 当前限制 / Limitations
 
-- 还没有测试与诊断、学习计划；对话记录暂未做会话分类与全文检索
+- 复习调度是简化的 SM-2（不是完整 FSRS）
+- 检索为关键词检索，不是向量检索；跨章节目前靠「整本资料」
+- 对话记录暂未做会话分类与全文检索
 - 批注是页内高亮 / 下划线 / 便签，暂不支持自由画笔与多色标记
-- 检索为关键词检索，不是向量检索
 - 扫描版 PDF 没有文字层，无法建立文本索引
+- 所有数据在单个 `state.json`，资料与知识卡非常多时会变慢
 - MarkItDown 只保留内容，不保留 Office 原排版
 - AI 回答使用 DSH 当前默认模型
 
