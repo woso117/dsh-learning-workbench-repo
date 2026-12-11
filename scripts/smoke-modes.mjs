@@ -343,7 +343,14 @@ check("计划接口返回今日记录", planWithToday.status === 200 && planWith
 const droppedPlan = await jsonFetch("/learning-workbench/plan?courseId=" + encodeURIComponent(courseId), { method: "DELETE" });
 check("删除计划", droppedPlan.status === 200 && droppedPlan.data.deleted, droppedPlan.data);
 
-console.log("8) 清理");
+console.log("8) 旁注页");
+const companion = await fetch(base + "/learning-workbench/companion");
+const companionHtml = await companion.text();
+check("旁注页可访问", companion.status === 200 && /text\/html/.test(companion.headers.get("content-type") || ""), companion.status);
+check("旁注页含存卡与测验", companionHtml.includes("存成知识卡") && companionHtml.includes("开始测验"), companionHtml.length);
+check("旁注页调用知识卡接口", companionHtml.includes("/cards") && companionHtml.includes("/cards/grade"), true);
+
+console.log("9) 清理");
 const cleanup = await jsonFetch("/learning-workbench/courses?id=" + encodeURIComponent(courseId), { method: "DELETE" });
 check("删除测试课程", cleanup.status === 200, cleanup.data);
 

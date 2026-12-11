@@ -598,6 +598,15 @@ function IconNote(props) {
   );
 }
 
+function IconExternal(props) {
+  const size = props.size || 14;
+  return h("svg", { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.6, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true },
+    h("path", { d: "M14 4h6v6" }),
+    h("path", { d: "M20 4l-9 9" }),
+    h("path", { d: "M19 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V6a1 1 0 011-1h5" }),
+  );
+}
+
 function IconCheck(props) {
   return h("svg", { width: 14, height: 14, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.9, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, h("path", { d: "M5 13l4 4L19 7" }));
 }
@@ -694,8 +703,7 @@ function ThemePicker(props) {
   );
 }
 
-function IconClose(props) {
-  return h("svg", { width: 13, height: 13, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.9, strokeLinecap: "round", "aria-hidden": true }, h("path", { d: "M6 6l12 12M18 6L6 18" }));
+function IconClose(props) {  return h("svg", { width: 13, height: 13, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.9, strokeLinecap: "round", "aria-hidden": true }, h("path", { d: "M6 6l12 12M18 6L6 18" }));
 }
 
 /* 写笔记的小卡片：选中文字后弹出，可填写备注再保存 */
@@ -1831,7 +1839,7 @@ function ChatPanel(props) {
   const {
     messages, streaming, streamText, chatError, doc, page, model,
     quote, onClearQuote, onSend, onStop, onClearChat, onQuick, onOpenKeyHelp,
-    onSaveAnswer, onSaveCard, onJumpPage,
+    onSaveAnswer, onSaveCard, onJumpPage, onOpenCompanion,
     width, onResizeStart, collapsed, onToggle, mode, onModeChange, scope, onScopeChange,
     tab, onTabChange, dueCount,
   } = props;
@@ -1895,6 +1903,11 @@ function ChatPanel(props) {
           h(IconNote, { size: 14 }),
           dueCount ? h("span", { className: "lwb-note-count" }, String(dueCount)) : null,
         ),
+        h("button", {
+          className: "lwb-icon-btn",
+          title: "打开旁注页：只做存卡和测验，可以和 WPS 并排",
+          onClick: onOpenCompanion,
+        }, h(IconExternal, { size: 14 })),
         h("button", {
           className: "lwb-icon-btn",
           title: "清空当前资料的对话",
@@ -3798,6 +3811,9 @@ function WorkbenchPage() {
             onJumpPage: (number) => {
               if (!doc || doc.format !== "pdf") return;
               setPage(clamp(Number(number) || 1, 1, Math.max(1, doc.pageCount || 9999)));
+            },
+            onOpenCompanion: () => {
+              window.open(API + "/companion", "lwb-companion", "width=420,height=800");
             },
             mode,
             onModeChange: setMode,

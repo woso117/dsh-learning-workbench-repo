@@ -1,0 +1,465 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>伴读 · 旁注</title>
+<style>
+  :root {
+    color-scheme: light;
+    --bg: #f7f6f3;
+    --panel: #ffffff;
+    --line: #e3e0d9;
+    --text: #2f2f2c;
+    --muted: #827f76;
+    --brand: #6f8f7a;
+    --brand-ink: #ffffff;
+    --bad: #c05c4a;
+    --good: #3f7a52;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 13px;
+    line-height: 1.6;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+  }
+  .brand { font-weight: 600; font-size: 13px; white-space: nowrap; }
+  .brand span { color: var(--muted); font-weight: 400; font-size: 11px; }
+  select, input, textarea, button { font: inherit; color: inherit; }
+  select {
+    max-width: 130px;
+    height: 26px;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--panel);
+    padding: 0 6px;
+    outline: none;
+  }
+  .due { margin-left: auto; font-size: 11px; color: var(--muted); white-space: nowrap; }
+  main { flex: 1; min-height: 0; overflow: auto; padding: 10px; display: flex; flex-direction: column; gap: 10px; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .card-label { font-size: 11px; color: var(--muted); letter-spacing: .04em; }
+  textarea, input[type="text"] {
+    width: 100%;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg);
+    padding: 7px 8px;
+    outline: none;
+    resize: vertical;
+  }
+  textarea:focus, input[type="text"]:focus { border-color: var(--brand); }
+  #clip { min-height: 84px; }
+  #front { min-height: 30px; resize: none; }
+  .row { display: flex; gap: 6px; align-items: center; }
+  .row.between { justify-content: space-between; }
+  .row.end { justify-content: flex-end; }
+  button {
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    padding: 6px 11px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button:hover:not(:disabled) { background: #efece6; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .primary { background: var(--brand); color: var(--brand-ink); }
+  .primary:hover:not(:disabled) { filter: brightness(1.05); background: var(--brand); }
+  .ghost { border-color: var(--line); background: var(--panel); }
+  .mini { font-size: 11px; padding: 4px 8px; }
+  .hint { margin: 0; font-size: 11px; color: var(--muted); }
+  .hint.error { color: var(--bad); }
+  .question { border-left: 2px solid var(--brand); padding-left: 8px; }
+  .answer { min-height: 64px; }
+  .result { display: flex; flex-direction: column; gap: 5px; }
+  .score { font-weight: 600; padding: 4px 8px; border-radius: 7px; border: 1px solid var(--line); }
+  .score.good { color: var(--good); border-color: currentColor; }
+  .score.bad { color: var(--bad); border-color: currentColor; }
+  .empty { padding: 18px 8px; text-align: center; color: var(--muted); font-size: 12px; }
+  .stack { display: flex; flex-direction: column; gap: 7px; }
+  footer { flex: none; padding: 6px 12px; border-top: 1px solid var(--line); background: var(--panel); font-size: 10.5px; color: var(--muted); }
+  footer a { color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">伴读<span> · 旁注</span></div>
+  <select id="course" title="选择课程"></select>
+  <div class="due" id="due">待复习 —</div>
+</header>
+
+<main>
+  <section class="card">
+    <div class="card-label">① 把这段话存成知识卡</div>
+    <textarea id="clip" placeholder="在 WPS / OneNote 里选中文字 → Ctrl+C → 粘贴到这里。存成卡后可以回主工作台编辑。"></textarea>
+    <input type="text" id="front" maxlength="300" placeholder="卡片正面（留空则自动取前 80 字）">
+    <div class="row end">
+      <button class="ghost mini" id="clear">清空</button>
+      <button class="primary" id="save">存成知识卡</button>
+    </div>
+    <p class="hint" id="saveMsg"></p>
+  </section>
+
+  <section class="card">
+    <div class="row between">
+      <div class="card-label">② 今日测验</div>
+      <span class="hint" id="quizStat"></span>
+    </div>
+    <div id="quizBox"><div class="empty">点「开始测验」抽一张到期卡，AI 出题、你回答、它判分。</div></div>
+  </section>
+</main>
+
+<footer>
+  数据与主工作台共用 · 可把本页拖成独立窗口，放在 WPS 旁边
+</footer>
+
+<script>
+const API = "/learning-workbench";
+const $ = (id) => document.getElementById(id);
+
+const app = {
+  courses: [],
+  courseId: localStorage.getItem("companion.courseId") || "",
+  cards: [],
+  summary: { total: 0, due: 0, weak: 0 },
+  quiz: null,
+  busy: false,
+};
+
+function msg(text, isError) {
+  const node = $("saveMsg");
+  node.textContent = text || "";
+  node.className = "hint" + (isError ? " error" : "");
+}
+
+async function call(path, options) {
+  const response = await fetch(API + path, {
+    ...options,
+    headers: { "content-type": "application/json", ...(options && options.headers) },
+  });
+  const text = await response.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = null; }
+  if (!response.ok) {
+    const error = new Error((data && data.error && data.error.message) || "HTTP " + response.status);
+    error.code = data && data.error ? data.error.code : "HTTP_ERROR";
+    throw error;
+  }
+  return data;
+}
+
+function currentCourseName() {
+  const found = app.courses.find((item) => item.id === app.courseId);
+  return found ? found.name : "";
+}
+
+async function loadCourses() {
+  const state = await call("/state");
+  app.courses = state.courses || [];
+  const select = $("course");
+  select.innerHTML = "";
+  if (app.courses.length === 0) {
+    const option = document.createElement("option");
+    option.textContent = "（还没有课程）";
+    option.value = "";
+    select.appendChild(option);
+    select.disabled = true;
+    return;
+  }
+  for (const course of app.courses) {
+    const option = document.createElement("option");
+    option.value = course.id;
+    option.textContent = course.name;
+    select.appendChild(option);
+  }
+  if (!app.courses.some((item) => item.id === app.courseId)) {
+    app.courseId = app.courses[0].id;
+  }
+  select.value = app.courseId;
+  localStorage.setItem("companion.courseId", app.courseId);
+}
+
+async function loadCards() {
+  if (!app.courseId) {
+    app.cards = [];
+    app.summary = { total: 0, due: 0, weak: 0 };
+    $("due").textContent = "待复习 —";
+    return;
+  }
+  const data = await call("/cards?courseId=" + encodeURIComponent(app.courseId));
+  app.cards = data.cards || [];
+  app.summary = data.summary || { total: 0, due: 0, weak: 0 };
+  $("due").textContent = "待复习 " + app.summary.due + " · 薄弱 " + app.summary.weak;
+}
+
+async function saveCard() {
+  if (app.busy) return;
+  const text = $("clip").value.trim();
+  if (!text) { msg("先粘贴一段文字。", true); return; }
+  if (!app.courseId) { msg("还没有课程，请回主工作台新建一门。", true); return; }
+  app.busy = true;
+  $("save").disabled = true;
+  const front = $("front").value.trim();
+  try {
+    await call("/cards", {
+      method: "POST",
+      body: JSON.stringify({
+        courseId: app.courseId,
+        front: front || text.replace(/\s+/g, " ").slice(0, 80),
+        back: text,
+        sourceText: text,
+      }),
+    });
+    $("clip").value = "";
+    $("front").value = "";
+    msg("已存入「" + currentCourseName() + "」的掌握清单。");
+    await loadCards();
+  } catch (error) {
+    msg("存卡失败：" + error.message, true);
+  } finally {
+    app.busy = false;
+    $("save").disabled = false;
+  }
+}
+
+function quizBox() { return $("quizBox"); }
+
+function renderQuiz() {
+  const box = quizBox();
+  box.innerHTML = "";
+  const quiz = app.quiz;
+  if (!quiz) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = app.summary.due + app.summary.weak > 0
+      ? "有 " + app.summary.due + " 张到期、" + app.summary.weak + " 张薄弱，开始测验吧。"
+      : "暂时没有到期卡片。先去阅读、存几张卡。";
+    box.appendChild(empty);
+    const row = document.createElement("div");
+    row.className = "row end";
+    const start = document.createElement("button");
+    start.className = "primary";
+    start.textContent = "开始测验";
+    start.disabled = app.summary.due + app.summary.weak === 0;
+    start.onclick = startQuiz;
+    row.appendChild(start);
+    box.appendChild(row);
+    return;
+  }
+
+  const front = document.createElement("div");
+  front.className = "card-label";
+  front.textContent = quiz.card.front || "（无标题卡片）";
+  box.appendChild(front);
+
+  if (quiz.phase === "loading") {
+    const loading = document.createElement("p");
+    loading.className = "hint";
+    loading.textContent = "正在出题…";
+    box.appendChild(loading);
+    return;
+  }
+
+  if (quiz.phase === "asking") {
+    if (quiz.question) {
+      const question = document.createElement("div");
+      question.className = "question";
+      question.textContent = quiz.question;
+      box.appendChild(question);
+    }
+    if (quiz.error) {
+      const error = document.createElement("p");
+      error.className = "hint error";
+      error.textContent = quiz.error;
+      box.appendChild(error);
+    }
+    const answer = document.createElement("textarea");
+    answer.className = "answer";
+    answer.placeholder = "用你自己的话回答，答不上来就写“不会”";
+    answer.value = quiz.answer || "";
+    answer.oninput = () => { quiz.answer = answer.value; };
+    box.appendChild(answer);
+
+    const row = document.createElement("div");
+    row.className = "row end";
+    const close = document.createElement("button");
+    close.className = "ghost mini";
+    close.textContent = "退出";
+    close.onclick = () => { app.quiz = null; renderQuiz(); };
+    row.appendChild(close);
+
+    const submit = document.createElement("button");
+    submit.className = "primary";
+    submit.textContent = quiz.busy ? "判分中…" : "提交判分";
+    submit.disabled = quiz.busy || !(quiz.answer || "").trim();
+    submit.onclick = submitQuiz;
+    row.appendChild(submit);
+    box.appendChild(row);
+
+    const selfRow = document.createElement("div");
+    selfRow.className = "row";
+    const label = document.createElement("span");
+    label.className = "hint";
+    label.textContent = "或自评：";
+    selfRow.appendChild(label);
+    [["完全不会", 0], ["有印象", 1], ["基本会", 2], ["很熟", 3]].forEach(([text, grade]) => {
+      const button = document.createElement("button");
+      button.className = "ghost mini";
+      button.textContent = text;
+      button.onclick = () => selfGrade(grade);
+      selfRow.appendChild(button);
+    });
+    box.appendChild(selfRow);
+    return;
+  }
+
+  if (quiz.phase === "done" && quiz.result) {
+    const result = document.createElement("div");
+    result.className = "result";
+    const score = document.createElement("div");
+    const value = quiz.result.score;
+    score.className = "score " + (value >= 2 ? "good" : "bad");
+    score.textContent = ["还不对", "有误解", "基本正确", "理解得不错"][value] || "已记录";
+    result.appendChild(score);
+    if (quiz.result.feedback && quiz.result.feedback.reason) {
+      const reason = document.createElement("p");
+      reason.className = "hint";
+      reason.style.color = "var(--text)";
+      reason.textContent = quiz.result.feedback.reason;
+      result.appendChild(reason);
+    }
+    if (quiz.result.feedback && quiz.result.feedback.advice) {
+      const advice = document.createElement("p");
+      advice.className = "hint";
+      advice.textContent = "建议：" + quiz.result.feedback.advice;
+      result.appendChild(advice);
+    }
+    box.appendChild(result);
+
+    const row = document.createElement("div");
+    row.className = "row end";
+    const close = document.createElement("button");
+    close.className = "ghost mini";
+    close.textContent = "结束";
+    close.onclick = () => { app.quiz = null; renderQuiz(); };
+    row.appendChild(close);
+    const next = document.createElement("button");
+    next.className = "primary";
+    next.textContent = "下一张";
+    next.onclick = startQuiz;
+    row.appendChild(next);
+    box.appendChild(row);
+  }
+}
+
+function pickCard() {
+  const pool = app.cards.filter((card) => card.due || card.level === "weak");
+  if (pool.length === 0) return null;
+  if (app.quiz && app.quiz.card) {
+    const next = pool.find((card) => card.id !== app.quiz.card.id);
+    return next || pool[0];
+  }
+  return pool[0];
+}
+
+async function startQuiz() {
+  if (app.busy) return;
+  const card = pickCard();
+  if (!card) { renderQuiz(); return; }
+  app.busy = true;
+  app.quiz = { card, question: "", answer: "", phase: "loading", busy: false, error: null, result: null };
+  renderQuiz();
+  try {
+    const data = await call("/cards/quiz", { method: "POST", body: JSON.stringify({ id: card.id }) });
+    app.quiz.question = data.question || "";
+    app.quiz.phase = "asking";
+  } catch (error) {
+    app.quiz.phase = "asking";
+    app.quiz.error = "出题失败：" + error.message + "（可以直接自评）";
+  } finally {
+    app.busy = false;
+    renderQuiz();
+  }
+}
+
+async function submitQuiz() {
+  const quiz = app.quiz;
+  if (!quiz || quiz.busy || !(quiz.answer || "").trim()) return;
+  quiz.busy = true;
+  renderQuiz();
+  try {
+    const data = await call("/cards/grade", {
+      method: "POST",
+      body: JSON.stringify({ id: quiz.card.id, question: quiz.question, answer: quiz.answer }),
+    });
+    quiz.phase = "done";
+    quiz.result = { score: data.score, feedback: data.feedback };
+    await loadCards();
+  } catch (error) {
+    quiz.error = "判分失败：" + error.message + "（可以先自评）";
+  } finally {
+    quiz.busy = false;
+    renderQuiz();
+  }
+}
+
+async function selfGrade(grade) {
+  const quiz = app.quiz;
+  if (!quiz) return;
+  try {
+    await call("/cards/schedule", { method: "POST", body: JSON.stringify({ id: quiz.card.id, grade }) });
+    quiz.phase = "done";
+    quiz.result = { score: grade, feedback: { verdict: "已按自评记录", reason: "", advice: "" } };
+    await loadCards();
+  } catch (error) {
+    quiz.error = "记录失败：" + error.message;
+  }
+  renderQuiz();
+}
+
+$("course").onchange = async (event) => {
+  app.courseId = event.target.value;
+  localStorage.setItem("companion.courseId", app.courseId);
+  app.quiz = null;
+  await loadCards();
+  renderQuiz();
+};
+$("save").onclick = saveCard;
+$("clear").onclick = () => { $("clip").value = ""; $("front").value = ""; msg(""); };
+
+(async function init() {
+  try {
+    await loadCourses();
+    await loadCards();
+  } catch (error) {
+    msg("连接工作台失败：" + error.message + "（确认 DSH 正在运行）", true);
+  }
+  renderQuiz();
+})();
+</script>
+</body>
+</html>

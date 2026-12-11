@@ -180,6 +180,7 @@ const checks = [
   ["shows mode switch", html.includes("资料+补充")],
   ["shows whole-doc toggle", html.includes("整本资料")],
   ["shows plan entry", html.includes("制定学习计划")],
+  ["shows companion entry", html.includes("打开旁注页")],
 ];
 
 /* 自选配色：打开取色器，选海蓝，确认 CSS 变量与本地保存都更新 */

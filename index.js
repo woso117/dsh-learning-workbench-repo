@@ -1982,6 +1982,21 @@ function createHandler(ctx) {
       return handleChat(ctx, s, request);
     }
 
+    /* ---- 旁注页（独立网页，可在浏览器里和 WPS 并排） ---- */
+    if (method === "GET" && route === "companion") {
+      try {
+        const html = await fsp.readFile(path.join(PLUGIN_DIR, "assets", "companion.html"), "utf8");
+        return new Response(html, {
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "no-store",
+          },
+        });
+      } catch {
+        return fail("旁注页资源缺失，请重新安装插件", 404, "ASSET_MISSING");
+      }
+    }
+
     /* ---- 静态资源（PDF worker） ---- */
     if (method === "GET" && route === "assets/pdf.worker.min.mjs") {
       try {
